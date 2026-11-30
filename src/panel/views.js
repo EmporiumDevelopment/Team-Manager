@@ -463,7 +463,7 @@ export function stagePage({ ctx, t, stage }) {
   ${stage.status === "active" ? `<a class="button" href="${url}/groups/${g.id}">Enter results</a>` : ""}</div>
   ${standingsTable(g.standings, stage.games)}
 </section>`).join("");
-    const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${gamesForm}${visibility}${advance}</div></div>
+    const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${stage.status === "active" ? `<a class="button" href="${url}/stages/${stage.id}/checkin">Check-in${stage.checkin_status === "open" ? " (open)" : ""}</a>` : ""}${gamesForm}${visibility}${advance}</div></div>
 <p class="muted small">Visibility: <b>${h(VISIBILITY_LABELS[stage.results_visibility])}</b>. Public standings are posted to the results channel${t.results_channel_id ? "" : ` (none set yet: pick one in <a href="${url}/settings">Settings</a>)`} and update when you save results. Top ${h(stage.advance_per_group || "—")} per group${stage.wildcards ? ` + ${h(stage.wildcards)} wildcards` : ""} advance.</p>
 ${spaceCard(ctx, t, stage)}
 ${groups}`;
@@ -502,6 +502,68 @@ export function groupPage({ ctx, t, detail }) {
     return tournamentLayout({
         ctx, t, active: "groups", title: label,
         crumb: [["Groups & results", `${url}/draw`], [stage.name, `${url}/stages/${stage.id}`], [label]],
+        body,
+    });
+}
+
+// ---------- tournament: check-in ----------
+
+const CHECKIN_STATES = { in: ["Checked in", "ok"], waiting: ["Waiting", "pending"], late: ["Missed", "bad"], none: ["Not part of check-in", "draft"] };
+
+export function checkinPage({ ctx, t, state }) {
+    const { stage, groups, counts, waitlisted } = state;
+    const url = `${base(ctx.guild, t)}/stages/${stage.id}/checkin`;
+    const status = stage.checkin_status;
+    const sendForm = `<form method="post" action="${url}/open" class="stack">
+    <label>Message (game times, dates, anything captains need)<textarea name="text" rows="7" maxlength="3000" required>${h(stage.checkin_text ?? "")}</textarea></label>
+    <div class="grid-form">
+      <label>Check-in deadline (${h(zoneLabel())})<input type="datetime-local" name="deadline" value="${h(toInput(stage.checkin_deadline))}" required></label>
+      <label>Replacement window (minutes)<input type="number" name="replacement_minutes" min="5" max="1440" value="${h(stage.checkin_replacement_minutes ?? 30)}"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="auto" value="1"${stage.checkin_auto === 0 ? "" : " checked"}> Remove teams automatically when they miss the deadline</label>
+    <div><button class="primary" ${status === "none" ? "" : `data-confirm-button="Send check-in again? Everyone in this stage has to check in again."`}>${status === "none" ? "Send check-in" : "Send again (resets check-ins)"}</button></div>
+  </form>`;
+    const controls = status === "none" ? "" : `<section class="card">
+  <div class="row-between"><h2>Check-in ${badge(status === "open" ? "Open" : "Closed", status === "open" ? "registration" : "closed")}</h2>
+  <div class="actions">
+    <form method="post" action="${url}/repost"><button>Repost messages</button></form>
+    <form method="post" action="${url}/run" data-confirm="Remove every team that missed its deadline now (and pull in replacements)?"><button>Remove late teams now</button></form>
+    ${status === "open" ? `<form method="post" action="${url}/close" data-confirm="Close check-in? Nobody else is removed automatically."><button class="danger">Close check-in</button></form>` : ""}
+  </div></div>
+  <div class="stats">
+    <a><b>${counts.in}</b>/${counts.total}<span>checked in</span></a>
+    <a><b>${counts.waiting}</b><span>waiting</span></a>
+    <a><b>${counts.late}</b><span>missed</span></a>
+    <a><b>${waitlisted}</b><span>on the waitlist</span></a>
+  </div>
+  <p class="muted small">Deadline ${h(formatTime(stage.checkin_deadline))} (${h(zoneLabel())}). Replacements get ${h(stage.checkin_replacement_minutes)} minutes. Automatic removal is <b>${stage.checkin_auto ? "on" : "off"}</b>${stage.stage_order === 1 ? "" : "; replacements from the waitlist only happen in the first stage"}.</p>
+  <div class="inline-form">
+    <form method="post" action="${url}/extend" class="inline-form"><input type="datetime-local" name="deadline" value="${h(toInput(stage.checkin_deadline))}" required><button>Change deadline</button></form>
+    <form method="post" action="${url}/auto" class="inline-form"><input type="hidden" name="auto" value="${stage.checkin_auto ? 0 : 1}"><button>${stage.checkin_auto ? "Turn automatic removal off" : "Turn automatic removal on"}</button></form>
+  </div>
+</section>`;
+    const groupCards = status === "none" ? "" : groups.map(g => `<section class="card">
+  <h2>${groupDot(stage, g)}${h(groupLabel(stage, g))} <span class="muted small">${g.entries.filter(e => e.state === "in").length}/${g.entries.length} checked in</span></h2>
+  <div class="scroll"><table class="compact"><thead><tr><th>Team</th><th>Status</th><th>Deadline</th><th></th></tr></thead><tbody>
+  ${g.entries.map(({ team, row, state: st }) => `<tr>
+    <td>${h(team?.name)} <span class="muted">[${h(team?.tag)}]</span>${row?.is_replacement ? ` ${badge("From waitlist", "wait")}` : ""}</td>
+    <td>${badge(...CHECKIN_STATES[st])}</td>
+    <td class="muted">${row ? h(formatTime(row.deadline)) : "—"}</td>
+    <td><div class="actions">
+      ${row ? `<form method="post" action="${url}/teams/${team.id}"><input type="hidden" name="action" value="${st === "in" ? "out" : "in"}"><button class="small">${st === "in" ? "Undo check-in" : "Check in"}</button></form>` : ""}
+      <form method="post" action="${url}/teams/${team?.id}" data-confirm="Remove ${h(team?.name)} from the tournament${stage.stage_order === 1 ? " and move the next waitlisted team in" : ""}?"><input type="hidden" name="action" value="replace"><button class="small danger">${stage.stage_order === 1 ? "Replace" : "Remove"}</button></form>
+    </div></td>
+  </tr>`).join("")}
+  </tbody></table></div>
+</section>`).join("");
+    const body = `<h1>Check-in · ${h(stage.name)}</h1>
+<p class="muted small">Posts the message with a Check in button in every group's announcements channel and pings the group. Teams that miss the deadline are removed and the next waitlisted team (VIP first) takes the spot in the same group with its own window to check in.</p>
+${controls}
+<section class="card"><h2>${status === "none" ? "Send check-in" : "Send again"}</h2>${sendForm}</section>
+${groupCards}`;
+    return tournamentLayout({
+        ctx, t, active: "groups", title: "Check-in",
+        crumb: [["Groups & results", `${base(ctx.guild, t)}/draw`], [stage.name, `${base(ctx.guild, t)}/stages/${stage.id}`], ["Check-in"]],
         body,
     });
 }

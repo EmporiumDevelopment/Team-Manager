@@ -17,6 +17,7 @@ import { safeReply } from './utils/interactionReply.js';
 import { isTournamentInteraction, handleTournamentInteraction } from './tournament/registration.js';
 import { attachTournamentDiscord } from './tournament/discord.js';
 import { startTournamentScheduler } from './tournament/scheduler.js';
+import { attachCheckIn, isCheckInInteraction, handleCheckInInteraction } from './tournament/checkin.js';
 import { startPanel } from './panel/server.js';
 import { revokeUserSessions } from './panel/auth.js';
 import { getManagerRoleId } from './services/botManager.js';
@@ -50,6 +51,7 @@ client.once(Events.ClientReady, () => {
     startTikTokWatcher(client);
     announcePendingUpdate(client).catch(error => console.error("[updater] Update notice failed:", error));
     attachTournamentDiscord(client);
+    attachCheckIn(client);
     startTournamentScheduler(client);
     try {
         startPanel(client);
@@ -139,6 +141,16 @@ client.on(Events.InteractionCreate, async interaction => {
             await interaction.respond([]).catch(() => {});
         }
         return;
+    }
+
+    // Tournament check-in button in a group's announcements channel
+    if (interaction.isButton() && isCheckInInteraction(interaction.customId)) {
+        try {
+            return await handleCheckInInteraction(interaction);
+        } catch (error) {
+            console.error("Error handling check-in:", error);
+            return safeReply(interaction, "Something went wrong checking in. The error has been logged.");
+        }
     }
 
     // Tournament sign-up message and the captain's registration / roster wizard

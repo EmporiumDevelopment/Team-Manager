@@ -23,6 +23,10 @@ import {
 } from "../tournament/discord.js";
 import { sendTournamentLog } from "../tournament/log.js";
 import { buildStageSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
+import {
+    closeCheckIn, extendCheckIn, getCheckInState, openCheckIn, replaceTeam, setCheckedIn, setCheckInAuto,
+} from "../services/tournament/checkin.js";
+import { postCheckInMessages } from "../tournament/checkin.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
 // req.guilds (servers where the user holds the bot manager role); guild routes refuse
@@ -370,6 +374,84 @@ export function guildRouter(client) {
     });
 
     const stageBack = (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}`; next(); };
+
+    // ---------- check-in ----------
+
+    tournament.get("/stages/:stageId/checkin", async (req, res, next) => {
+        try {
+            res.send(views.checkinPage({ ctx: req.ctx, t: req.t, state: await getCheckInState(req.t, req.params.stageId) }));
+        } catch (error) {
+            if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
+            next(error);
+        }
+    });
+
+    const checkinBack = (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}/checkin`; next(); };
+    const deadlineFrom = value => {
+        try {
+            return fromInput(value);
+        } catch (error) {
+            throw new TournamentError(error.message);
+        }
+    };
+
+    tournament.post("/stages/:stageId/checkin/open", checkinBack, action(async req => {
+        await openCheckIn(req.t, req.params.stageId, {
+            text: req.body.text, deadline: deadlineFrom(req.body.deadline),
+            replacementMinutes: req.body.replacement_minutes || 30, auto: req.body.auto === "1",
+        });
+        log(req, `📋 Check-in sent for **${req.t.name}**`);
+        return { ok: "Check-in sent to every group." };
+    }));
+
+    tournament.post("/stages/:stageId/checkin/extend", checkinBack, action(async req => {
+        await extendCheckIn(req.t, req.params.stageId, deadlineFrom(req.body.deadline));
+        log(req, `⏰ Check-in deadline for **${req.t.name}** changed`);
+        return { ok: "Deadline changed." };
+    }));
+
+    tournament.post("/stages/:stageId/checkin/auto", checkinBack, action(async req => {
+        await setCheckInAuto(req.t, req.params.stageId, req.body.auto === "1");
+        return { ok: req.body.auto === "1" ? "Automatic removal is on." : "Automatic removal is off: nobody is removed until you do it." };
+    }));
+
+    tournament.post("/stages/:stageId/checkin/close", checkinBack, action(async req => {
+        await closeCheckIn(req.t, req.params.stageId);
+        log(req, `📋 Check-in for **${req.t.name}** closed by hand`);
+        return { ok: "Check-in closed." };
+    }));
+
+    tournament.post("/stages/:stageId/checkin/repost", checkinBack, action(async req => {
+        await postCheckInMessages(client, req.t.id, req.guild.id, req.params.stageId);
+        return { ok: "Check-in messages reposted." };
+    }));
+
+    tournament.post("/stages/:stageId/checkin/run", checkinBack, action(async req => {
+        const state = await getCheckInState(req.t, req.params.stageId);
+        const late = state.groups.flatMap(g => g.entries).filter(e => e.state === "late");
+        let replaced = 0;
+        for (const entry of late) {
+            const result = await replaceTeam(req.t, req.params.stageId, entry.team.id, { reason: "Missed the check-in.", actorId: req.user.id });
+            if (result.replacement) replaced++;
+        }
+        if (late.length) log(req, `⏱️ ${late.length} team${late.length === 1 ? "" : "s"} removed from **${req.t.name}** for missing check-in, ${replaced} replaced from the waitlist`);
+        return { ok: late.length ? `Removed ${late.length} late team${late.length === 1 ? "" : "s"}; ${replaced} replaced from the waitlist.` : "No team has missed its deadline." };
+    }));
+
+    tournament.post("/stages/:stageId/checkin/teams/:teamId", checkinBack, action(async req => {
+        const team = await requireTeam(req.t.id, req.params.teamId);
+        if (req.body.action === "in" || req.body.action === "out") {
+            await setCheckedIn(req.t, req.params.stageId, team.id, req.body.action === "in", req.user.id);
+            log(req, `✅ **${team.name}** ${req.body.action === "in" ? "checked in" : "check-in undone"} by an admin`);
+            return { ok: `${team.name} ${req.body.action === "in" ? "checked in" : "is no longer checked in"}.` };
+        }
+        if (req.body.action === "replace") {
+            const result = await replaceTeam(req.t, req.params.stageId, team.id, { reason: "Removed by an admin.", actorId: req.user.id });
+            log(req, `🔁 **${team.name}** removed from **${req.t.name}**${result.replacement ? `; **${result.replacement.name}** moved up from the waitlist` : ""}`);
+            return { ok: result.replacement ? `${team.name} removed; ${result.replacement.name} moved up from the waitlist.` : `${team.name} removed. The waitlist is empty.` };
+        }
+        throw new TournamentError("Unknown action.");
+    }));
 
     tournament.post("/stages/:stageId/spaces", stageBack, action(async req => {
         const problem = spaceProblem(req.guild);

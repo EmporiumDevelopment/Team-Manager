@@ -118,6 +118,20 @@ const TABLES = [
         PRIMARY KEY (guild_id, discord_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // One row per team that has to check in for a stage. deadline is the team's own
+    // (replacement teams get a later one); checked_in_at stays NULL until they do.
+    `CREATE TABLE IF NOT EXISTS tournament_checkins (
+        stage_id INT NOT NULL,
+        team_id INT NOT NULL,
+        group_id INT NOT NULL,
+        deadline BIGINT NOT NULL,
+        checked_in_at BIGINT DEFAULT NULL,
+        checked_in_by VARCHAR(30) DEFAULT NULL,
+        is_replacement TINYINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (stage_id, team_id),
+        INDEX idx_checkins_due (stage_id, checked_in_at, deadline)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // Server-wide tournament settings.
     `CREATE TABLE IF NOT EXISTS tournament_guild_settings (
         guild_id VARCHAR(30) PRIMARY KEY,
@@ -199,6 +213,13 @@ const COLUMNS = [
     ["tournament_groups", "role_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournament_groups", "announce_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournament_groups", "chat_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    // Check-in per stage: none -> open -> closed. Times are unix ms.
+    ["tournament_stages", "checkin_status", "VARCHAR(12) NOT NULL DEFAULT 'none'"],
+    ["tournament_stages", "checkin_text", "TEXT DEFAULT NULL"],
+    ["tournament_stages", "checkin_deadline", "BIGINT DEFAULT NULL"],
+    ["tournament_stages", "checkin_replacement_minutes", "INT NOT NULL DEFAULT 30"],
+    ["tournament_stages", "checkin_auto", "TINYINT NOT NULL DEFAULT 1"],
+    ["tournament_groups", "checkin_message_id", "VARCHAR(30) DEFAULT NULL"],
 ];
 
 async function ensureColumn(db, table, column, definition) {
