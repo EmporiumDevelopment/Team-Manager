@@ -1,0 +1,10 @@
+Fonts used by the web panel, served from this folder (latin subsets from Google Fonts):
+
+- geist.woff2, geist-mono.woff2: Geist and Geist Mono, Copyright Vercel.
+  SIL Open Font License 1.1 - https://github.com/vercel/geist-font
+- instrument-serif.woff2: Instrument Serif, Copyright The Instrument Serif Project Authors.
+  SIL Open Font License 1.1 - https://github.com/Instrument/instrument-serif
+
+Full licence text: https://openfontlicense.org/open-font-license-official-text/
+
+Icons in src/panel/icons.js are Phosphor Icons (MIT licence) - https://github.com/phosphor-icons/core
