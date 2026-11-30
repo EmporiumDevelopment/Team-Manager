@@ -234,6 +234,8 @@ function statusActions(guild, t) {
         buttons.push(action("open", "Reopen registration"));
     }
     if (!["completed", "cancelled"].includes(t.status)) buttons.push(action("cancel", "Cancel tournament", "danger", "Cancel this tournament for good?"));
+    buttons.push(`<form method="post" action="${base(guild, t)}/delete" data-confirm="Delete ${h(t.name)} and everything in it (teams, groups, results, its group channels and roles)? This can't be undone.">
+  <button class="danger">Delete</button></form>`);
     return `<div class="actions">${buttons.join("")}</div>`;
 }
 

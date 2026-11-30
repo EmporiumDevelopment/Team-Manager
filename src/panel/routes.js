@@ -3,7 +3,7 @@ import { ChannelType } from "discord.js";
 import * as views from "./views.js";
 import { TournamentError } from "../services/tournament/db.js";
 import {
-    createTournament, getTournamentLogChannel, listTournaments, requireTournament, setCaptainRole, setChannels, setMessageText,
+    createTournament, deleteTournament, getTournamentLogChannel, listTournaments, requireTournament, setCaptainRole, setChannels, setMessageText,
     setRegistrationSchedule, setStatus, setTournamentLogChannel, teamCounts, updateSettings,
 } from "../services/tournament/tournaments.js";
 import { emit } from "../services/tournament/events.js";
@@ -20,10 +20,11 @@ import {
     addBan, blockApplicant, listApplicationBlocks, listBans, removeBan, unblockApplicant,
 } from "../services/tournament/bans.js";
 import {
-    PostError, postSignupMessage, postTournamentMessage, refreshSignupMessage, refreshTournamentMessage, republishAll,
+    PostError, deleteTournamentMessages, postSignupMessage, postTournamentMessage, refreshSignupMessage, refreshTournamentMessage, republishAll,
 } from "../tournament/discord.js";
 import { sendTournamentLog } from "../tournament/log.js";
-import { buildStageSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
+import { buildStageSpaces, deleteAllSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
+import { clearCaptainRoles } from "../tournament/captainRoles.js";
 import {
     closeCheckIn, extendCheckIn, getCheckInState, openCheckIn, replaceTeam, setCheckedIn, setCheckInAuto,
 } from "../services/tournament/checkin.js";
@@ -293,6 +294,16 @@ export function guildRouter(client) {
         const team = await deleteTeam(req.t, req.params.teamId);
         log(req, `🗑️ Application from **${team.name}** deleted from **${req.t.name}**`);
         return { ok: `Application from ${team.name} deleted.` };
+    }));
+
+    tournament.post("/delete", action(async req => {
+        // Discord first, while the rows that point at channels / roles / messages still exist.
+        await deleteAllSpaces(client, req.t.id, req.guild.id);
+        await clearCaptainRoles(client, req.t.id, req.guild.id);
+        await deleteTournamentMessages(client, req.t);
+        await deleteTournament(req.t);
+        log(req, `🗑️ Tournament **${req.t.name}** deleted`);
+        return { redirect: `/g/${req.guild.id}`, ok: `${req.t.name} deleted.` };
     }));
 
     tournament.post("/status", action(async req => {

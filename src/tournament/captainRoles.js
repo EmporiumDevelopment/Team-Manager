@@ -79,6 +79,14 @@ export async function syncTeamCaptainRole(client, tournamentId, guildId, teamId)
 }
 
 // Whole tournament: after the role setting changes, or when it completes / is cancelled.
+// Takes the captain role back from everyone the bot gave it to for this tournament.
+export async function clearCaptainRoles(client, tournamentId, guildId) {
+    const t = await getTournament(tournamentId, guildId);
+    if (!t) return;
+    const grants = await q(null, "SELECT * FROM tournament_captain_grants WHERE tournament_id = ?", [t.id]);
+    for (const grant of grants) await removeGrant(client, t, grant, `Tournament "${t.name}" deleted`);
+}
+
 export async function syncAllCaptainRoles(client, tournamentId, guildId) {
     const t = await getTournament(tournamentId, guildId);
     if (!t) return;

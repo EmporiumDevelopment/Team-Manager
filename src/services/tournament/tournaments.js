@@ -1,4 +1,4 @@
-import { q, TournamentError } from "./db.js";
+import { q, placeholders, withTransaction, TournamentError } from "./db.js";
 import { emit } from "./events.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT, presetInfo, presetRules } from "./presets.js";
 import { parsePlacementPoints } from "./scoring.js";
@@ -75,11 +75,40 @@ export async function createTournament(guildId, input, createdBy) {
     settings.rules_text = presetRules(settings);
     settings.info_text = presetInfo(settings);
     const keys = Object.keys(settings);
-    const result = await q(null, `
-        INSERT INTO tournaments (guild_id, created_by, ${keys.join(", ")})
-        VALUES (?, ?, ${keys.map(() => "?").join(", ")})
-    `, [guildId, createdBy, ...keys.map(k => settings[k])]);
-    return getTournament(result.insertId, guildId);
+    const id = await withTransaction(async conn => {
+        const result = await q(conn, `
+            INSERT INTO tournaments (guild_id, created_by, ${keys.join(", ")})
+            VALUES (?, ?, ${keys.map(() => "?").join(", ")})
+        `, [guildId, createdBy, ...keys.map(k => settings[k])]);
+        // MariaDB / MySQL can hand out the ID of a deleted tournament again; anything
+        // still filed under that ID belongs to the old one, so clear it out.
+        await purgeTournamentRows(conn, result.insertId);
+        return result.insertId;
+    });
+    return getTournament(id, guildId);
+}
+
+// Deletes everything filed under a tournament ID (not the tournament row itself).
+async function purgeTournamentRows(conn, tournamentId) {
+    const groups = (await q(conn, "SELECT id FROM tournament_groups WHERE tournament_id = ?", [tournamentId])).map(g => g.id);
+    const stages = (await q(conn, "SELECT id FROM tournament_stages WHERE tournament_id = ?", [tournamentId])).map(s => s.id);
+    if (groups.length) {
+        await q(conn, `DELETE FROM tournament_results WHERE group_id IN (${placeholders(groups)})`, groups);
+        await q(conn, `DELETE FROM tournament_group_teams WHERE group_id IN (${placeholders(groups)})`, groups);
+    }
+    if (stages.length) await q(conn, `DELETE FROM tournament_checkins WHERE stage_id IN (${placeholders(stages)})`, stages);
+    for (const table of ["tournament_groups", "tournament_stages", "tournament_players", "tournament_roster_requests", "tournament_captain_grants", "tournament_teams"]) {
+        await q(conn, `DELETE FROM ${table} WHERE tournament_id = ?`, [tournamentId]);
+    }
+}
+
+// Removes a tournament and everything in it for good. The Discord side (group spaces,
+// captain roles, posted messages) must be cleaned up before this runs.
+export async function deleteTournament(t) {
+    await withTransaction(async conn => {
+        await purgeTournamentRows(conn, t.id);
+        await q(conn, "DELETE FROM tournaments WHERE id = ? AND guild_id = ?", [t.id, t.guild_id]);
+    });
 }
 
 // guildId is required so one server can never read or change another's tournament.

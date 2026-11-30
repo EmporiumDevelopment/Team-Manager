@@ -124,6 +124,14 @@ export async function refreshSignupMessage(client, tournamentId, guildId) {
     await message.edit(signupMessage(t, await teamCounts(t.id)));
 }
 
+// Deletes the sign-up message and posted standings (used when a tournament is deleted).
+export async function deleteTournamentMessages(client, t) {
+    await deleteMessage(client, t.signup_channel_id, t.signup_message_id);
+    for (const stage of await getStructure(t.id)) {
+        for (const group of stage.groups) await deleteMessage(client, t.results_channel_id, group.results_message_id);
+    }
+}
+
 // ---------- captain DMs ----------
 
 const STATUS_DMS = {
