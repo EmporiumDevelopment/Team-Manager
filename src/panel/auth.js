@@ -57,13 +57,21 @@ export function createAuth({ client, panelUrl, clientId, clientSecret }) {
             }),
             signal: AbortSignal.timeout(10000),
         });
-        if (!tokenResponse.ok) return { error: `Discord rejected the login (${tokenResponse.status}).` };
+        if (!tokenResponse.ok) {
+            // Discord's answer here is an error code like invalid_client / invalid_grant, never a secret.
+            const detail = (await tokenResponse.text().catch(() => "")).slice(0, 300);
+            console.error(`[panel] Discord token exchange failed (${tokenResponse.status}) for redirect ${redirectUri}: ${detail}`);
+            return { error: `Discord rejected the login (${tokenResponse.status}): ${detail || "no details"}` };
+        }
         const { access_token: accessToken } = await tokenResponse.json();
         const userResponse = await fetch("https://discord.com/api/v10/users/@me", {
             headers: { Authorization: `Bearer ${accessToken}` },
             signal: AbortSignal.timeout(10000),
         });
-        if (!userResponse.ok) return { error: "Couldn't read your Discord account." };
+        if (!userResponse.ok) {
+            console.error(`[panel] Reading the Discord user failed (${userResponse.status}).`);
+            return { error: `Couldn't read your Discord account (${userResponse.status}).` };
+        }
         return { user: await userResponse.json() };
     }
 
@@ -77,7 +85,8 @@ export function createAuth({ client, panelUrl, clientId, clientSecret }) {
         }
 
         const result = await exchange(String(code));
-        if (result.error) return renderMessage(res, 502, "Login failed", result.error);
+        // Not 502: Cloudflare replaces 502 pages with its own and hides this message.
+        if (result.error) return renderMessage(res, 400, "Login failed", result.error);
         const { user } = result;
 
         const guilds = await managedGuildsFor(client, user.id);
