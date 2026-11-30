@@ -134,7 +134,19 @@ function playerTable(team, names) {
     return `<table class="compact"><thead><tr><th>#</th><th>In-game name</th><th>Player ID</th><th>Discord</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-function teamCard(guild, t, team, names) {
+function blockControls(url, team, names, blocked) {
+    const who = h(names.get(team.registered_by) ?? team.registered_by);
+    if (blocked.has(team.registered_by)) {
+        return `<form method="post" action="${url}/unblock" class="inline-form">
+  ${badge("🚫 Applicant blocked", "bad")}<button>Unblock ${who}</button></form>`;
+    }
+    return `<form method="post" action="${url}/block" class="inline-form" data-confirm="Stop ${who} from sending applications and roster edits in every tournament here?">
+  <input name="reason" placeholder="Reason for blocking (optional)" maxlength="500">
+  <button class="danger">🚫 Block ${who} from applying</button>
+</form>`;
+}
+
+function teamCard(guild, t, team, names, blocked) {
     const url = `${base(guild, t)}/teams/${team.id}`;
     const active = ["pending", "accepted", "waitlisted"].includes(team.status);
     const canChange = ["draft", "registration", "closed"].includes(t.status);
@@ -157,12 +169,17 @@ function teamCard(guild, t, team, names) {
   <button>${team.vip ? "Remove VIP ticket" : "⭐ Give VIP ticket"}</button>
 </form>`;
     }
+    if (!active) {
+        controls += `<form method="post" action="${url}/delete" class="inline-form" data-confirm="Delete the application from ${h(team.name)} for good?">
+  <button class="danger">Delete application</button></form>`;
+    }
+    controls += blockControls(url, team, names, blocked);
     const kind = { pending: "pending", accepted: "ok", waitlisted: "wait", denied: "bad", withdrawn: "bad" }[team.status];
     return `<article class="team">
   <div class="team-head">
     ${team.logo_url ? `<img class="logo" src="${h(team.logo_url)}" alt="" referrerpolicy="no-referrer">` : ""}
     <div><strong>${h(team.name)}</strong> <span class="muted">[${h(team.tag)}]</span> ${team.vip ? badge("⭐ VIP", "vip") : ""} ${badge(TEAM_STATUS_LABELS[team.status], kind)}
-    <div class="muted small">Captain ${h(names.get(team.captain_discord_id) ?? team.captain_discord_id)} · registered ${fmtDate(team.registered_at)}${team.status_reason ? ` · ${h(team.status_reason)}` : ""}</div></div>
+    <div class="muted small">Captain ${h(names.get(team.captain_discord_id) ?? team.captain_discord_id)}${team.registered_by !== team.captain_discord_id ? ` · applied by ${h(names.get(team.registered_by) ?? team.registered_by)}` : ""} · registered ${fmtDate(team.registered_at)}${team.status_reason ? ` · ${h(team.status_reason)}` : ""}</div></div>
   </div>
   ${playerTable({ ...team, min_players: t.min_players }, names)}
   ${controls}
@@ -183,11 +200,12 @@ function requestCard(guild, t, request, names) {
 </article>`;
 }
 
-export function tournamentPage({ user, guild, flash, t, counts, teams, requests, channels, names }) {
+export function tournamentPage({ user, guild, flash, t, counts, teams, requests, channels, names, blocked }) {
+    const card = team => teamCard(guild, t, team, names, blocked);
     const section = (status, title) => {
         const list = teams.filter(team => team.status === status);
         if (!list.length) return "";
-        return `<h3>${h(title)} (${list.length})</h3>${list.map(team => teamCard(guild, t, team, names)).join("")}`;
+        return `<h3>${h(title)} (${list.length})</h3>${list.map(card).join("")}`;
     };
     const inactive = teams.filter(team => ["denied", "withdrawn"].includes(team.status));
     return layout({
@@ -209,7 +227,7 @@ export function tournamentPage({ user, guild, flash, t, counts, teams, requests,
   ${section("pending", "Awaiting verification")}
   ${section("accepted", "Accepted")}
   ${section("waitlisted", "Waitlist (VIP first, then queue order)")}
-  ${inactive.length ? `<details><summary>Denied / withdrawn (${inactive.length})</summary>${inactive.map(team => teamCard(guild, t, team, names)).join("")}</details>` : ""}
+  ${inactive.length ? `<details><summary>Denied / withdrawn (${inactive.length})</summary>${inactive.map(card).join("")}</details>` : ""}
 </section>
 <aside class="side">
   <section class="card">
@@ -327,7 +345,24 @@ export function groupPage({ user, guild, flash, t, detail }) {
 
 // ---------- bans ----------
 
-export function bansPage({ user, guild, flash, bans, names }) {
+function blocksSection(guild, blocks, names) {
+    const rows = blocks.map(b => `<tr>
+  <td>${h(names.get(b.discord_id) ?? b.discord_id)}</td>
+  <td>${h(b.reason ?? "")}</td>
+  <td class="muted">${h(names.get(b.created_by) ?? b.created_by ?? "")} · ${fmtDate(b.created_at)}</td>
+  <td><form method="post" action="/g/${h(guild.id)}/blocks/${h(b.discord_id)}/delete"><button class="small">Unblock</button></form></td>
+</tr>`).join("");
+    return `<section class="card grow"><h2>Blocked from applying</h2>
+${blocks.length ? `<table><thead><tr><th>User</th><th>Reason</th><th>Added</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">Nobody is blocked.</p>`}
+<p class="muted small">Blocked users can't send applications or roster edits in any tournament here, but can still play on someone else's team. Block someone from a team card on the tournament page, or by ID here.</p>
+<form method="post" action="/g/${h(guild.id)}/blocks" class="inline-form">
+  <input name="discord_id" inputmode="numeric" maxlength="25" placeholder="Discord user ID" required>
+  <input name="reason" maxlength="500" placeholder="Reason (optional)">
+  <button class="danger">Block</button>
+</form></section>`;
+}
+
+export function bansPage({ user, guild, flash, bans, blocks, names }) {
     const rows = bans.map(b => `<tr>
   <td>${b.game_id ? `<code>${h(b.game_id)}</code>` : "—"}</td>
   <td>${b.discord_id ? h(names.get(b.discord_id) ?? b.discord_id) : "—"}</td>
@@ -348,6 +383,7 @@ ${bans.length ? `<table><thead><tr><th>Player ID</th><th>Discord</th><th>Reason<
   <label>Discord user ID<input name="discord_id" inputmode="numeric" maxlength="25"></label>
   <label>Reason<input name="reason" maxlength="500"></label>
   <button class="danger">Ban</button>
-</form><p class="muted small">Fill in either or both IDs.</p></section></div>`,
+</form><p class="muted small">Fill in either or both IDs.</p></section></div>
+${blocksSection(guild, blocks, names)}`,
     });
 }

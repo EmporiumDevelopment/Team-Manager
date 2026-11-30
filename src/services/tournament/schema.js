@@ -107,6 +107,17 @@ const TABLES = [
         INDEX idx_bans_guild (guild_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // Users an admin has stopped from sending applications / roster edits (e.g. spam).
+    // Unlike a ban they can still be listed as a player on someone else's team.
+    `CREATE TABLE IF NOT EXISTS tournament_application_blocks (
+        guild_id VARCHAR(30) NOT NULL,
+        discord_id VARCHAR(30) NOT NULL,
+        reason VARCHAR(500) DEFAULT NULL,
+        created_by VARCHAR(30) DEFAULT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (guild_id, discord_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // Stages are planned when groups are drawn: e.g. Group stage -> Semi-finals -> Finals.
     // The top advance_per_group of each group go through, plus `wildcards` best of the rest.
     `CREATE TABLE IF NOT EXISTS tournament_stages (

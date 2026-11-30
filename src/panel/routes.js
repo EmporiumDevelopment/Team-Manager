@@ -6,11 +6,13 @@ import {
     createTournament, listTournaments, requireTournament, setChannels, setStatus, teamCounts, updateSettings,
 } from "../services/tournament/tournaments.js";
 import {
-    acceptTeam, fillSlots, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, setChecks, setVip,
+    acceptTeam, deleteTeam, fillSlots, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, setChecks, setVip,
 } from "../services/tournament/teams.js";
 import { advanceStage, drawGroups, getStructure, previewDraw } from "../services/tournament/draw.js";
 import { getGroupDetail, getStageStandings, saveGroupResults, setVisibility, VISIBILITY_LABELS } from "../services/tournament/results.js";
-import { addBan, listBans, removeBan } from "../services/tournament/bans.js";
+import {
+    addBan, blockApplicant, listApplicationBlocks, listBans, removeBan, unblockApplicant,
+} from "../services/tournament/bans.js";
 import { PostError, postSignupMessage, refreshSignupMessage, republishAll } from "../tournament/discord.js";
 import { sendLogEmbed } from "../utils/logger.js";
 
@@ -80,10 +82,22 @@ export function guildRouter(client) {
     }));
 
     router.get("/bans", async (req, res) => {
-        const bans = await listBans(req.guild.id);
-        const names = await memberNames(req.guild, bans.flatMap(b => [b.discord_id, b.created_by]));
-        res.send(views.bansPage({ ...req.ctx, bans, names }));
+        const [bans, blocks] = await Promise.all([listBans(req.guild.id), listApplicationBlocks(req.guild.id)]);
+        const names = await memberNames(req.guild, [...bans, ...blocks].flatMap(b => [b.discord_id, b.created_by]));
+        res.send(views.bansPage({ ...req.ctx, bans, blocks, names }));
     });
+
+    router.post("/blocks", (req, res, next) => { req.backPath = "/bans"; next(); }, action(async req => {
+        await blockApplicant(req.guild.id, req.body.discord_id, req.body.reason, req.user.id);
+        log(req, `🚫 <@${String(req.body.discord_id).trim()}> blocked from sending tournament applications`);
+        return { ok: "User blocked from applying." };
+    }));
+
+    router.post("/blocks/:discordId/delete", (req, res, next) => { req.backPath = "/bans"; next(); }, action(async req => {
+        await unblockApplicant(req.guild.id, req.params.discordId);
+        log(req, `✅ <@${req.params.discordId}> can send tournament applications again`);
+        return { ok: "User unblocked." };
+    }));
 
     router.post("/bans", (req, res, next) => { req.backPath = "/bans"; next(); }, action(async req => {
         await addBan(req.guild.id, { gameId: req.body.game_id, discordId: req.body.discord_id, reason: req.body.reason }, req.user.id);
@@ -111,14 +125,37 @@ export function guildRouter(client) {
     }, tournament);
 
     tournament.get("/", async (req, res) => {
-        const [counts, teams, requests] = await Promise.all([teamCounts(req.t.id), listTeams(req.t.id), listRosterRequests(req.t.id)]);
+        const [counts, teams, requests, blocks] = await Promise.all([
+            teamCounts(req.t.id), listTeams(req.t.id), listRosterRequests(req.t.id), listApplicationBlocks(req.guild.id),
+        ]);
+        const blocked = new Set(blocks.map(b => b.discord_id));
         const ids = [
-            ...teams.flatMap(team => [team.captain_discord_id, ...team.players.map(p => p.discord_id)]),
+            ...teams.flatMap(team => [team.captain_discord_id, team.registered_by, ...team.players.map(p => p.discord_id)]),
             ...requests.flatMap(r => [r.requested_by, r.roster.captainId, ...r.roster.players.map(p => p.discordId)]),
         ];
         const names = await memberNames(req.guild, ids);
-        res.send(views.tournamentPage({ ...req.ctx, t: req.t, counts, teams, requests, channels: textChannels(req.guild), names }));
+        res.send(views.tournamentPage({ ...req.ctx, t: req.t, counts, teams, requests, channels: textChannels(req.guild), names, blocked }));
     });
+
+    tournament.post("/teams/:teamId/block", action(async req => {
+        const team = await requireTeam(req.t.id, req.params.teamId);
+        await blockApplicant(req.guild.id, team.registered_by, req.body.reason, req.user.id);
+        log(req, `🚫 <@${team.registered_by}> (applicant for **${team.name}**) blocked from sending tournament applications${req.body.reason ? `: ${req.body.reason}` : ""}`);
+        return { ok: "Applicant blocked. They can't send applications or roster edits until unblocked." };
+    }));
+
+    tournament.post("/teams/:teamId/unblock", action(async req => {
+        const team = await requireTeam(req.t.id, req.params.teamId);
+        await unblockApplicant(req.guild.id, team.registered_by);
+        log(req, `✅ <@${team.registered_by}> can send tournament applications again`);
+        return { ok: "Applicant unblocked." };
+    }));
+
+    tournament.post("/teams/:teamId/delete", action(async req => {
+        const team = await deleteTeam(req.t, req.params.teamId);
+        log(req, `🗑️ Application from **${team.name}** deleted from **${req.t.name}**`);
+        return { ok: `Application from ${team.name} deleted.` };
+    }));
 
     tournament.post("/status", action(async req => {
         const updated = await setStatus(req.t, req.body.action);

@@ -4,8 +4,9 @@ import {
 } from "discord.js";
 import { getTournament } from "../services/tournament/tournaments.js";
 import {
-    findTeamForUser, registerTeam, removeTeam, submitRosterEdit, teamToRoster, TEAM_STATUS_LABELS,
+    findLastDeniedTeam, findTeamForUser, registerTeam, removeTeam, submitRosterEdit, teamToRoster, TEAM_STATUS_LABELS,
 } from "../services/tournament/teams.js";
+import { BLOCKED_MESSAGE, isApplicationBlocked } from "../services/tournament/bans.js";
 import { ignHasTag, LIMITS } from "../services/tournament/rules.js";
 import { TournamentError } from "../services/tournament/db.js";
 import { sendLogEmbed } from "../utils/logger.js";
@@ -198,9 +199,18 @@ async function handleComponent(interaction, t, action) {
         if (t.status !== "registration") throw new TournamentError("Registration for this tournament is closed.");
         const team = await findTeamForUser(t.id, interaction.user.id);
         if (team) throw new TournamentError(`You already have a team in this tournament (**${team.name}**). Use **My team** to edit it.`);
+        if (await isApplicationBlocked(null, t.guild_id, interaction.user.id)) throw new TournamentError(BLOCKED_MESSAGE);
         let draft = getDraft(interaction, t.id);
         if (!draft || draft.mode !== "register") {
-            draft = { mode: "register", roster: { name: "", tag: "", logoUrl: "", captainId: interaction.user.id, players: [] } };
+            // After a denial, start from the denied application so only the problem needs fixing.
+            const denied = await findLastDeniedTeam(t.id, interaction.user.id);
+            draft = denied
+                ? {
+                    mode: "register",
+                    roster: teamToRoster(denied),
+                    notice: `❌ Your last application was denied${denied.status_reason ? `: **${denied.status_reason}**` : "."}\nIt's filled in below — fix it and submit again.`,
+                }
+                : { mode: "register", roster: { name: "", tag: "", logoUrl: "", captainId: interaction.user.id, players: [] } };
         }
         saveDraft(interaction, t.id, draft);
         return show(interaction, draftView(t, draft));
@@ -216,6 +226,7 @@ async function handleComponent(interaction, t, action) {
         if (t.status !== "registration") throw new TournamentError("Roster edits closed when registration closed.");
         const team = await findTeamForUser(t.id, interaction.user.id);
         if (!team) throw new TournamentError("You don't have a team in this tournament.");
+        if (await isApplicationBlocked(null, t.guild_id, interaction.user.id)) throw new TournamentError(BLOCKED_MESSAGE);
         const draft = { mode: "edit", teamId: team.id, teamStatus: team.status, roster: teamToRoster(team) };
         saveDraft(interaction, t.id, draft);
         return show(interaction, draftView(t, draft));

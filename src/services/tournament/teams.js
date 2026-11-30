@@ -1,6 +1,6 @@
 import { q, placeholders, withTransaction, TournamentError } from "./db.js";
 import { checkRoster } from "./rules.js";
-import { findBans } from "./bans.js";
+import { BLOCKED_MESSAGE, findBans, isApplicationBlocked } from "./bans.js";
 import { emit } from "./events.js";
 
 // Team sign-ups, roster edits, admin verification, the waitlist and VIP tickets.
@@ -59,6 +59,27 @@ export async function findTeamForUser(tournamentId, userId) {
         ORDER BY id DESC
     `, [tournamentId, userId, userId]);
     return rows[0] ? getTeam(tournamentId, rows[0].id) : null;
+}
+
+// This user's most recent denied application, used to pre-fill a new one.
+export async function findLastDeniedTeam(tournamentId, userId) {
+    const rows = await q(null, `
+        SELECT id FROM tournament_teams WHERE tournament_id = ? AND registered_by = ? AND status = 'denied'
+        ORDER BY reviewed_at DESC, id DESC
+    `, [tournamentId, userId]);
+    return rows[0] ? getTeam(tournamentId, rows[0].id) : null;
+}
+
+// Admin only: removes a denied or withdrawn application for good.
+export async function deleteTeam(tournament, teamId) {
+    const team = await requireTeam(tournament.id, teamId);
+    if (!["denied", "withdrawn"].includes(team.status)) throw new TournamentError("Only denied or withdrawn applications can be deleted.");
+    await withTransaction(async conn => {
+        await q(conn, "DELETE FROM tournament_players WHERE team_id = ?", [team.id]);
+        await q(conn, "DELETE FROM tournament_roster_requests WHERE team_id = ?", [team.id]);
+        await q(conn, "DELETE FROM tournament_teams WHERE id = ?", [team.id]);
+    });
+    return team;
 }
 
 export function teamToRoster(team) {
@@ -144,6 +165,7 @@ export async function registerTeam(tournament, roster, userId) {
     const result = await withTransaction(async conn => {
         const t = await lockTournament(conn, tournament.id);
         if (t.status !== "registration") throw new TournamentError("Registration for this tournament is closed.");
+        if (await isApplicationBlocked(conn, t.guild_id, userId)) return { ok: false, problems: [BLOCKED_MESSAGE] };
 
         const existing = await q(conn, `
             SELECT name FROM tournament_teams
@@ -176,6 +198,7 @@ export async function submitRosterEdit(tournament, team, roster, userId) {
     if (userId !== team.captain_discord_id && userId !== team.registered_by) throw new TournamentError("Only the team's captain can edit the roster.");
 
     return withTransaction(async conn => {
+        if (await isApplicationBlocked(conn, tournament.guild_id, userId)) return { ok: false, problems: [BLOCKED_MESSAGE] };
         const problems = await allProblems(conn, tournament, roster, { excludeTeamId: team.id, userId });
         if (problems.length) return { ok: false, problems };
 

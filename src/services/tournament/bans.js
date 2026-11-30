@@ -22,6 +22,33 @@ export async function removeBan(guildId, banId) {
     await q(null, "DELETE FROM tournament_bans WHERE id = ? AND guild_id = ?", [Number(banId) || 0, guildId]);
 }
 
+// ---------- application blocks ----------
+// A blocked user can't send applications or roster edits in this server's tournaments.
+
+export const BLOCKED_MESSAGE = "You've been blocked from sending tournament applications in this server. Contact an admin if you think this is a mistake.";
+
+export async function listApplicationBlocks(guildId) {
+    return q(null, "SELECT * FROM tournament_application_blocks WHERE guild_id = ? ORDER BY created_at DESC", [guildId]);
+}
+
+export async function blockApplicant(guildId, discordId, reason, createdBy) {
+    discordId = String(discordId ?? "").trim();
+    if (!/^\d{15,25}$/.test(discordId)) throw new TournamentError("Discord user ID must be 15-25 digits.");
+    await q(null, `
+        INSERT INTO tournament_application_blocks (guild_id, discord_id, reason, created_by) VALUES (?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE reason = VALUES(reason), created_by = VALUES(created_by)
+    `, [guildId, discordId, reason?.trim().slice(0, 500) || null, createdBy]);
+}
+
+export async function unblockApplicant(guildId, discordId) {
+    await q(null, "DELETE FROM tournament_application_blocks WHERE guild_id = ? AND discord_id = ?", [guildId, String(discordId)]);
+}
+
+export async function isApplicationBlocked(conn, guildId, discordId) {
+    const rows = await q(conn, "SELECT 1 FROM tournament_application_blocks WHERE guild_id = ? AND discord_id = ?", [guildId, discordId]);
+    return rows.length > 0;
+}
+
 // Bans matching any of the given player IDs or Discord IDs.
 export async function findBans(conn, guildId, gameIds, discordIds) {
     const clauses = [];
