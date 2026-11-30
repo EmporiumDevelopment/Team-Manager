@@ -17,21 +17,15 @@ export class PostError extends Error {}
 
 export function signupMessage(t, counts) {
     const open = t.status === "registration";
-    const lines = [
-        `**Status:** ${STATUS_LABELS[t.status]}`,
-        `**Slots:** ${counts.accepted}/${t.max_teams} accepted` + (counts.waitlisted ? ` · ${counts.waitlisted} on the waitlist` : ""),
-        "",
-        "**Requirements**",
-        `> ${t.min_players}-${t.max_players} players (${t.min_players} + ${t.max_players - t.min_players} subs), each with in-game name and player ID`,
-        `> At least ${t.min_tagged_players} players with the team tag in their in-game name`,
-        "> Account level 30+, no emulator, not banned in game or by us",
-        "> The captain must be in this server",
-        "",
-        open
-            ? "Press **Register team** to sign up. An admin verifies every team before it gets a slot. Rosters can be edited until registration closes."
-            : "Registration is closed. Captains can still check their team with **My team**.",
-    ];
-    const embed = new EmbedBuilder().setColor(COLOUR).setTitle(t.name).setDescription(lines.join("\n"));
+    const stats = [
+        `${open ? "🟢" : "🔴"} **${STATUS_LABELS[t.status]}**`,
+        `👥 **${counts.accepted}/${t.max_teams}** teams`,
+        counts.waitlisted ? `⏳ **${counts.waitlisted}** waitlisted` : null,
+    ].filter(Boolean).join("  ·  ");
+    const help = open
+        ? "Press **Register team** to register a team.\nPress **My team** to manage a team you've already registered."
+        : "Registration is closed.\nPress **My team** to view your team.";
+    const embed = new EmbedBuilder().setColor(COLOUR).setTitle(t.name).setDescription(`${stats}\n\n${help}`);
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:register:${t.id}`).setLabel("Register team").setEmoji("📝")
             .setStyle(ButtonStyle.Success).setDisabled(!open),

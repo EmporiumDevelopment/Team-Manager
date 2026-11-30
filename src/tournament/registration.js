@@ -78,7 +78,11 @@ function draftView(t, draft) {
         .setColor(COLOUR)
         .setTitle(editing ? `Edit roster · ${t.name}` : `Register for ${t.name}`)
         .setDescription(lines.join("\n").slice(0, 4000))
-        .setFooter({ text: editing && draft.teamStatus !== "pending" ? "Changes are sent to the admins for approval." : "An admin verifies every team after you submit." });
+        .setFooter({
+            text: editing && draft.teamStatus !== "pending"
+                ? "Changes are sent to the admins for approval."
+                : "All players need account level 30+, no emulator and no bans. An admin verifies every team after you submit.",
+        });
     if (r.logoUrl) embed.setThumbnail(r.logoUrl);
 
     const id = t.id;
