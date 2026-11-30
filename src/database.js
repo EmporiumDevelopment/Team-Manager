@@ -455,8 +455,8 @@ async function initializeDatabase() {
     }
 }
 
-(async () => {
-    await initializeDatabase();
-})();
+// Resolves once every table and column exists. The bot waits for it before logging in,
+// so no interaction can hit a table while a new column is still being added.
+const databaseReady = initializeDatabase();
 
-export { db, executeQuery, withTransaction };
+export { db, executeQuery, withTransaction, databaseReady };

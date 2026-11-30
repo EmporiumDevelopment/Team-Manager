@@ -22,6 +22,7 @@ import {
     PostError, postSignupMessage, postTournamentMessage, refreshSignupMessage, refreshTournamentMessage, republishAll,
 } from "../tournament/discord.js";
 import { sendTournamentLog } from "../tournament/log.js";
+import { buildStageSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
 // req.guilds (servers where the user holds the bot manager role); guild routes refuse
@@ -369,6 +370,20 @@ export function guildRouter(client) {
     });
 
     const stageBack = (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}`; next(); };
+
+    tournament.post("/stages/:stageId/spaces", stageBack, action(async req => {
+        const problem = spaceProblem(req.guild);
+        if (problem && req.body.action !== "delete") throw new TournamentError(problem);
+        const stageId = Number(req.params.stageId);
+        if (!(await getStructure(req.t.id)).some(s => s.id === stageId)) throw new TournamentError("Stage not found.");
+        if (req.body.action === "build") return { ok: await buildStageSpaces(client, req.t.id, req.guild.id, stageId) };
+        if (req.body.action === "sync") return { ok: await syncStageRoles(client, req.t.id, req.guild.id, stageId) };
+        if (req.body.action === "delete") {
+            log(req, `🗂️ Group roles and channels for **${req.t.name}** deleted by hand`);
+            return { ok: await deleteStageSpaces(client, req.t.id, req.guild.id, stageId) };
+        }
+        throw new TournamentError("Unknown action.");
+    }));
 
     tournament.post("/stages/:stageId/games", stageBack, action(async req => {
         await setStageGames(req.t, req.params.stageId, req.body.games);

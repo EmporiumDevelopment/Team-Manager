@@ -10,6 +10,9 @@ import { EventEmitter } from "events";
 //   "results"  { tournament, stageId }                 results or visibility changed
 //   "captainRole" { tournament }                       captain role setting changed: move grants
 //   "roster"   { tournament, team }                    a roster was edited directly (captain may have changed)
+//   "stageReady"    { tournament, stageId }            a stage's groups were drawn: build their Discord space
+//   "stageFinished" { tournament, stageId }            a stage ended: remove its group roles / channels
+//   "spacesObsolete" { tournament, spaces }            a redraw dropped these role / channel / category IDs
 export const tournamentEvents = new EventEmitter();
 
 export function emit(name, payload) {

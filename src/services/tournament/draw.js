@@ -47,24 +47,66 @@ async function clearStructure(conn, tournamentId) {
     await q(conn, "DELETE FROM tournament_stages WHERE tournament_id = ?", [tournamentId]);
 }
 
+// Discord roles / channels recorded for a tournament's stages, so they can be removed
+// after the rows that point at them are gone (a redraw deletes the rows).
+async function recordedSpaces(conn, tournamentId) {
+    const groups = await q(conn, "SELECT role_id, announce_channel_id, chat_channel_id FROM tournament_groups WHERE tournament_id = ?", [tournamentId]);
+    const stages = await q(conn, "SELECT category_id FROM tournament_stages WHERE tournament_id = ?", [tournamentId]);
+    return {
+        roleIds: groups.map(g => g.role_id).filter(Boolean),
+        channelIds: groups.flatMap(g => [g.announce_channel_id, g.chat_channel_id]).filter(Boolean),
+        categoryIds: stages.map(s => s.category_id).filter(Boolean),
+    };
+}
+
 // Draws (or redraws, while no results exist) every stage plan and the first stage's groups.
 export async function drawGroups(tournament) {
-    await withTransaction(async conn => {
+    const { firstStageId, oldSpaces } = await withTransaction(async conn => {
         const [t] = await q(conn, "SELECT * FROM tournaments WHERE id = ? FOR UPDATE", [tournament.id]);
         const preview = await previewDraw(t, conn);
         if (preview.blocker) throw new TournamentError(preview.blocker);
 
+        const spaces = await recordedSpaces(conn, t.id);
         await clearStructure(conn, t.id);
+        let first = null;
         for (const [i, stage] of preview.plan.entries()) {
             const inserted = await q(conn, `
                 INSERT INTO tournament_stages (tournament_id, stage_order, name, group_count, advance_per_group, wildcards, games, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             `, [t.id, i + 1, stage.name, stage.groupCount, stage.advancePerGroup, stage.wildcards, stage.games, i === 0 ? "active" : "pending"]);
-            if (i === 0) await insertGroups(conn, t.id, inserted.insertId, splitIntoGroups(preview.ids, stage.groupCount));
+            if (i === 0) {
+                first = inserted.insertId;
+                await insertGroups(conn, t.id, first, splitIntoGroups(preview.ids, stage.groupCount));
+            }
         }
         await q(conn, "UPDATE tournaments SET status = 'in_progress' WHERE id = ?", [t.id]);
+        return { firstStageId: first, oldSpaces: spaces };
     });
-    emit("changed", { tournament: { ...tournament, status: "in_progress" } });
+    const updated = { ...tournament, status: "in_progress" };
+    emit("spacesObsolete", { tournament: updated, spaces: oldSpaces });
+    emit("changed", { tournament: updated });
+    emit("stageReady", { tournament: updated, stageId: firstStageId });
+}
+
+// Saves the Discord role / channels the bot created for a group (null clears).
+export async function setGroupSpace(groupId, { roleId, announceChannelId, chatChannelId }) {
+    await q(null, "UPDATE tournament_groups SET role_id = ?, announce_channel_id = ?, chat_channel_id = ? WHERE id = ?",
+        [roleId ?? null, announceChannelId ?? null, chatChannelId ?? null, groupId]);
+}
+
+export async function setStageCategory(stageId, categoryId) {
+    await q(null, "UPDATE tournament_stages SET category_id = ? WHERE id = ?", [categoryId ?? null, stageId]);
+}
+
+// The group a team is in for the tournament's active stage (with the stage), or null.
+export async function activeGroupForTeam(tournamentId, teamId) {
+    const rows = await q(null, `
+        SELECT g.*, s.name AS stage_name, s.group_count, s.id AS stage_id FROM tournament_group_teams gt
+        JOIN tournament_groups g ON g.id = gt.group_id
+        JOIN tournament_stages s ON s.id = g.stage_id
+        WHERE g.tournament_id = ? AND gt.team_id = ? AND s.status = 'active'
+    `, [tournamentId, teamId]);
+    return rows[0] ?? null;
 }
 
 // Stages with their groups and team IDs, in order.
@@ -134,6 +176,10 @@ export async function advanceStage(tournament, stageId) {
         await insertGroups(conn, tournament.id, next.id, splitIntoGroups(qualifiers, next.group_count));
         await q(conn, "UPDATE tournament_stages SET status = 'active' WHERE id = ?", [next.id]);
     });
-    emit("changed", { tournament: { ...tournament, status: next ? tournament.status : "completed" } });
+    const updated = { ...tournament, status: next ? tournament.status : "completed" };
+    // The finished stage's group roles and channels go; the next stage gets its own.
+    emit("stageFinished", { tournament: updated, stageId: stage.id });
+    emit("changed", { tournament: updated });
+    if (next) emit("stageReady", { tournament: updated, stageId: next.id });
     return next ?? null;
 }

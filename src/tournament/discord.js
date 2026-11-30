@@ -5,6 +5,8 @@ import { MESSAGE_KINDS } from "../services/tournament/presets.js";
 import { getStageStandings, setGroupMessage } from "../services/tournament/results.js";
 import { getStructure } from "../services/tournament/draw.js";
 import { syncAllCaptainRoles, syncTeamCaptainRole } from "./captainRoles.js";
+import { buildStageSpaces, deleteAllSpaces, deleteSpaces, deleteStageSpaces, syncActiveStageRoles } from "./groupSpaces.js";
+import { groupLabel } from "../services/tournament/groupNames.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
 // published standings. Reacts to service events (services/tournament/events.js), so
@@ -143,7 +145,7 @@ function standingsEmbed(t, stage, group) {
         const name = (row.team?.name ?? "?").slice(0, 20).padEnd(20);
         return `${String(row.rank).padStart(2)}  ${name}  ${String(row.wins).padStart(4)}  ${String(row.placementPoints).padStart(3)}  ${String(row.kills).padStart(5)}  ${String(row.total).padStart(5)}`;
     });
-    const title = stage.group_count > 1 ? `${t.name} · ${stage.name} · Group ${group.group_number}` : `${t.name} · ${stage.name}`;
+    const title = stage.group_count > 1 ? `${t.name} · ${stage.name} · ${groupLabel(stage, group)}` : `${t.name} · ${stage.name}`;
     return new EmbedBuilder()
         .setColor(COLOUR)
         .setTitle(title.slice(0, 256))
@@ -215,6 +217,7 @@ export function attachTournamentDiscord(client) {
         debounce(`signup:${tournament.id}`, () => refreshSignupMessage(client, tournament.id, tournament.guild_id));
         if (["completed", "cancelled"].includes(tournament.status)) {
             queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
+            queueRoles(tournament.id, () => deleteAllSpaces(client, tournament.id, tournament.guild_id));
         }
     });
 
@@ -236,13 +239,28 @@ export function attachTournamentDiscord(client) {
         dmCaptain(client, team, reason ? `${text}\n> ${reason}` : text).catch(() => {});
     });
 
+    // Group spaces: built when a stage's groups are drawn, removed when it ends.
+    tournamentEvents.on("spacesObsolete", ({ tournament, spaces }) => {
+        queueRoles(tournament.id, () => deleteSpaces(client, tournament.guild_id, spaces));
+    });
+    tournamentEvents.on("stageFinished", ({ tournament, stageId }) => {
+        queueRoles(tournament.id, () => deleteStageSpaces(client, tournament.id, tournament.guild_id, stageId));
+    });
+    tournamentEvents.on("stageReady", ({ tournament, stageId }) => {
+        queueRoles(tournament.id, () => buildStageSpaces(client, tournament.id, tournament.guild_id, stageId));
+    });
+
     tournamentEvents.on("roster", ({ tournament, team }) => {
         queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
+        queueRoles(tournament.id, () => syncActiveStageRoles(client, tournament.id, tournament.guild_id));
     });
 
     tournamentEvents.on("request", ({ tournament, team, approved }) => {
         // An approved edit can change the captain: move the role with it.
-        if (approved) queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
+        if (approved) {
+            queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
+            queueRoles(tournament.id, () => syncActiveStageRoles(client, tournament.id, tournament.guild_id));
+        }
         dmCaptain(client, team, approved
             ? `✅ Your roster change for **${team.name}** in **${tournament.name}** was approved.`
             : `❌ Your roster change for **${team.name}** in **${tournament.name}** was denied. Your previous roster still stands.`,

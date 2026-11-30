@@ -301,3 +301,23 @@ details.more > summary { margin: .9rem 0 0; font-size: .8rem; }
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* group colour dots */
+.dot { display: inline-block; width: .62em; height: .62em; border-radius: 50%; margin-right: .5em; vertical-align: .05em; box-shadow: 0 0 0 1px rgba(255, 255, 255, .12) inset; }
+.dot-1 { background: #E5484D; }
+.dot-2 { background: #F5C842; }
+.dot-3 { background: #3B82F6; }
+.dot-4 { background: #22C55E; }
+.dot-5 { background: #A855F7; }
+.dot-6 { background: #F97316; }
+.dot-7 { background: #EC4899; }
+.dot-8 { background: #E8E8E8; }
+.dot-9 { background: #06B6D4; }
+.dot-10 { background: #84CC16; }
+.dot-11 { background: #A16207; }
+.dot-12 { background: #9CA3AF; }
+.dot-13 { background: #14B8A6; }
+.dot-14 { background: #EAB308; }
+.dot-15 { background: #6366F1; }
+.dot-16 { background: #3F3F46; }
+.dot-17 { background: #9CA3AF; }

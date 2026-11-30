@@ -2,6 +2,7 @@ import { STATUS_LABELS, SETTINGS, messageText } from "../services/tournament/tou
 import { TEAM_STATUS_LABELS } from "../services/tournament/teams.js";
 import { VISIBILITY_LABELS } from "../services/tournament/results.js";
 import { scoringFor } from "../services/tournament/scoring.js";
+import { groupLabel } from "../services/tournament/groupNames.js";
 import { formatTime, toInput, zoneLabel } from "./time.js";
 import { ignHasTag } from "../services/tournament/rules.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT } from "../services/tournament/presets.js";
@@ -380,6 +381,33 @@ ${requests.length ? requests.map(r => requestCard(ctx.guild, t, r, names)).join(
 
 // ---------- tournament: groups & results ----------
 
+function groupDot(stage, group) {
+    if (stage.group_count <= 1) return "";
+    return `<span class="dot dot-${Math.min(group.group_number, 17)}" aria-hidden="true"></span>`;
+}
+
+function spaceCard(ctx, t, stage) {
+    const url = `${base(ctx.guild, t)}/stages/${stage.id}/spaces`;
+    const channel = id => (id ? ctx.guild.channels?.cache?.get(id) : null);
+    const role = id => (id ? ctx.guild.roles?.cache?.get(id) : null);
+    const rows = stage.groups.map(g => {
+        const r = role(g.role_id), a = channel(g.announce_channel_id), c = channel(g.chat_channel_id);
+        const cell = (thing, prefix) => (thing ? `${prefix}${h(thing.name)}` : `<span class="muted">missing</span>`);
+        return `<tr><td>${groupDot(stage, g)}${h(groupLabel(stage, g))}</td><td>${cell(r, "@")}</td><td>${cell(a, "#")}</td><td>${cell(c, "#")}</td></tr>`;
+    }).join("");
+    const live = stage.status !== "completed";
+    return `<section class="card">
+  <div class="row-between"><h2>Discord space</h2>
+  ${live ? `<div class="actions">
+    <form method="post" action="${url}"><input type="hidden" name="action" value="build"><button>Create / repair</button></form>
+    <form method="post" action="${url}"><input type="hidden" name="action" value="sync"><button>Re-sync captains</button></form>
+    <form method="post" action="${url}" data-confirm="Delete this stage's group roles and channels? Chat history in them is lost."><input type="hidden" name="action" value="delete"><button class="danger">Delete</button></form>
+  </div>` : ""}</div>
+  <p class="muted small">Each group gets a role for its captains plus an announcements channel (read-only for captains) and a chat channel. They're created when the groups are drawn and removed when the stage ends.</p>
+  <div class="scroll"><table class="compact"><thead><tr><th>Group</th><th>Role</th><th>Announcements</th><th>Chat</th></tr></thead><tbody>${rows}</tbody></table></div>
+</section>`;
+}
+
 function planTable(plan) {
     return `<table><thead><tr><th>Stage</th><th>Groups</th><th>Qualify per group</th><th>Wildcards</th><th>Games</th></tr></thead><tbody>${plan.map(s => `<tr>
   <td>${h(s.name)}</td><td>${h(s.groupCount ?? s.group_count)}</td><td>${h((s.advancePerGroup ?? s.advance_per_group) || "—")}</td><td>${h(s.wildcards || "—")}</td><td>${h(s.games)}</td>
@@ -396,7 +424,7 @@ export function drawPage({ ctx, t, preview, stages, teamNames }) {
     const stageList = stages.map(s => `<section class="card">
   <div class="row-between"><h2>${h(s.name)} ${badge(s.status, s.status)} ${badge(VISIBILITY_LABELS[s.results_visibility], s.results_visibility)}</h2>
   ${s.groups.length ? `<a class="button" href="${url}/stages/${s.id}">Results</a>` : ""}</div>
-  ${s.groups.length ? `<div class="groups">${s.groups.map(g => `<div class="group"><h4>Group ${g.group_number} <span class="muted">(${g.teamIds.length})</span></h4><ol>${g.teamIds.map(id => `<li>${h(teamNames.get(id) ?? id)}</li>`).join("")}</ol></div>`).join("")}</div>` : `<p class="muted">Filled when the previous stage finishes.</p>`}
+  ${s.groups.length ? `<div class="groups">${s.groups.map(g => `<div class="group"><h4>${groupDot(s, g)}${h(groupLabel(s, g))} <span class="muted">(${g.teamIds.length})</span></h4><ol>${g.teamIds.map(id => `<li>${h(teamNames.get(id) ?? id)}</li>`).join("")}</ol></div>`).join("")}</div>` : `<p class="muted">Filled when the previous stage finishes.</p>`}
 </section>`).join("");
     const body = `<h1>Groups &amp; results</h1>
 <section class="card">
@@ -431,12 +459,13 @@ export function stagePage({ ctx, t, stage }) {
   <button class="primary">Finish stage &amp; advance</button></form>`
         : "";
     const groups = stage.groups.map(g => `<section class="card">
-  <div class="row-between"><h2>${stage.group_count > 1 ? `Group ${g.group_number}` : h(stage.name)} <span class="muted small">${g.resultCount}/${g.teamIds.length * stage.games} results</span></h2>
+  <div class="row-between"><h2>${groupDot(stage, g)}${h(groupLabel(stage, g))} <span class="muted small">${g.resultCount}/${g.teamIds.length * stage.games} results</span></h2>
   ${stage.status === "active" ? `<a class="button" href="${url}/groups/${g.id}">Enter results</a>` : ""}</div>
   ${standingsTable(g.standings, stage.games)}
 </section>`).join("");
     const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${gamesForm}${visibility}${advance}</div></div>
 <p class="muted small">Visibility: <b>${h(VISIBILITY_LABELS[stage.results_visibility])}</b>. Public standings are posted to the results channel${t.results_channel_id ? "" : ` (none set yet: pick one in <a href="${url}/settings">Settings</a>)`} and update when you save results. Top ${h(stage.advance_per_group || "—")} per group${stage.wildcards ? ` + ${h(stage.wildcards)} wildcards` : ""} advance.</p>
+${spaceCard(ctx, t, stage)}
 ${groups}`;
     return tournamentLayout({ ctx, t, active: "groups", title: stage.name, crumb: [["Groups & results", `${url}/draw`], [stage.name]], body });
 }
@@ -457,7 +486,7 @@ export function groupPage({ ctx, t, detail }) {
   <td class="total" data-total></td>
 </tr>`).join("");
     const points = h(JSON.stringify(scoringFor(t)));
-    const label = `Group ${group.group_number}`;
+    const label = groupLabel(stage, group);
     const body = `<h1>${h(stage.name)} · ${label}</h1>
 <section class="card">
   <p class="muted small">Enter each team's placement (1-${teams.length}) and kills per game. Leave a placement blank if the game hasn't been played. Totals update as you type; standings update when you save.</p>

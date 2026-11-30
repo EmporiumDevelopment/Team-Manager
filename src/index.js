@@ -8,7 +8,7 @@ import { startTikTokWatcher } from './utils/tiktok/tiktokNotifier.js';
 import { isPageButton, handlePageButton } from './utils/pagination.js';
 import { announcePendingUpdate } from './utils/updateNotice.js';
 import { sendLogEmbed } from './utils/logger.js';
-import { executeQuery } from './database.js';
+import { executeQuery, databaseReady } from './database.js';
 import "./utils/schedule/scheduleTasks.js"
 import { isScheduleButton, handleScheduleButton } from './utils/schedule/scheduleAvailability.js';
 import { isProfileInteraction, handleProfileInteraction } from './utils/profileEditor.js';
@@ -239,6 +239,7 @@ async function setup() {
         console.error('Command Registration Failed:', error);
     }
 
+    await databaseReady;
     await client.login(process.env.TOKEN);
 }
 

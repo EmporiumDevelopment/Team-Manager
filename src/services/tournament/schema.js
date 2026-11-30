@@ -194,6 +194,11 @@ const COLUMNS = [
     // Timed registration (unix ms, cleared once it fires so admins can override).
     ["tournaments", "registration_opens_at", "BIGINT DEFAULT NULL"],
     ["tournaments", "registration_closes_at", "BIGINT DEFAULT NULL"],
+    // Per-group Discord space, created by the bot when a stage's groups are drawn.
+    ["tournament_stages", "category_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournament_groups", "role_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournament_groups", "announce_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournament_groups", "chat_channel_id", "VARCHAR(30) DEFAULT NULL"],
 ];
 
 async function ensureColumn(db, table, column, definition) {

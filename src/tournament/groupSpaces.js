@@ -1,0 +1,204 @@
+import { ChannelType, PermissionFlagsBits as P } from "discord.js";
+import { getTournament } from "../services/tournament/tournaments.js";
+import { listTeams } from "../services/tournament/teams.js";
+import { getStructure, setGroupSpace, setStageCategory } from "../services/tournament/draw.js";
+import { getManagerRoleId } from "../services/botManager.js";
+import { groupColour, groupLabel, groupShortName, groupSlug } from "../services/tournament/groupNames.js";
+import { sendTournamentLog } from "./log.js";
+
+// Each group of a running stage gets its own Discord space, created by the bot:
+//   a role "Red · <tournament>" given to the captains in that group,
+//   #red-announcements (captains read, staff and the bot post) and #red-chat,
+// under a category per stage. Only the group's role, the bot manager role and the
+// bot can see them. They're removed when the stage finishes, on a redraw, and when
+// the tournament completes or is cancelled. Admins can rebuild / delete / re-sync
+// from the panel.
+
+const SINGLE_GROUP_COLOUR = 0xB98AFF;
+
+export function spaceProblem(guild) {
+    const me = guild?.members.me;
+    if (!me) return "The bot isn't in this server.";
+    if (!me.permissions.has(P.ManageChannels)) return "The bot needs the Manage Channels permission.";
+    if (!me.permissions.has(P.ManageRoles)) return "The bot needs the Manage Roles permission.";
+    return null;
+}
+
+function overwrites(guild, roleId, managerRoleId, { readOnly }) {
+    const list = [
+        { id: guild.id, deny: [P.ViewChannel] },
+        { id: guild.members.me.id, allow: [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.ReadMessageHistory, P.ManageMessages, P.MentionEveryone] },
+    ];
+    if (roleId) {
+        list.push(readOnly
+            ? { id: roleId, allow: [P.ViewChannel, P.ReadMessageHistory], deny: [P.SendMessages, P.CreatePublicThreads, P.CreatePrivateThreads] }
+            : { id: roleId, allow: [P.ViewChannel, P.ReadMessageHistory, P.SendMessages, P.AttachFiles, P.EmbedLinks] });
+    }
+    if (managerRoleId && guild.roles.cache.has(managerRoleId)) {
+        list.push({ id: managerRoleId, allow: [P.ViewChannel, P.ReadMessageHistory, P.SendMessages] });
+    }
+    return list;
+}
+
+async function context(client, tournamentId, guildId) {
+    const t = await getTournament(tournamentId, guildId);
+    const guild = t ? client.guilds.cache.get(t.guild_id) : null;
+    return { t, guild };
+}
+
+// Creates whatever is missing for a stage's groups, then gives captains their roles.
+// Returns a short summary for the panel.
+export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
+    const { t, guild } = await context(client, tournamentId, guildId);
+    if (!t) return "Tournament not found.";
+    const problem = spaceProblem(guild);
+    if (problem) {
+        await sendTournamentLog(client, t.guild_id, `⚠️ Couldn't create group channels for **${t.name}**: ${problem}`);
+        return problem;
+    }
+    const stage = (await getStructure(t.id)).find(s => s.id === Number(stageId));
+    if (!stage || !stage.groups.length) return "That stage has no groups yet.";
+    const managerRoleId = await getManagerRoleId(t.guild_id);
+    const reason = `Tournament "${t.name}" · ${stage.name}`;
+    let created = 0;
+
+    let category = stage.category_id ? guild.channels.cache.get(stage.category_id) : null;
+    if (!category) {
+        category = await guild.channels.create({
+            name: `${t.name} · ${stage.name}`.slice(0, 100),
+            type: ChannelType.GuildCategory,
+            permissionOverwrites: overwrites(guild, null, managerRoleId, { readOnly: true }),
+            reason,
+        });
+        await setStageCategory(stage.id, category.id);
+        created++;
+    }
+
+    for (const group of stage.groups) {
+        let role = group.role_id ? guild.roles.cache.get(group.role_id) : null;
+        if (!role) {
+            role = await guild.roles.create({
+                name: `${groupShortName(stage, group)} · ${t.name}`.slice(0, 100),
+                color: stage.group_count > 1 ? groupColour(group.group_number).hex : SINGLE_GROUP_COLOUR,
+                mentionable: true,
+                reason,
+            });
+            created++;
+        }
+        const slug = groupSlug(stage, group);
+        let announce = group.announce_channel_id ? guild.channels.cache.get(group.announce_channel_id) : null;
+        if (!announce) {
+            announce = await guild.channels.create({
+                name: `${slug}-announcements`, type: ChannelType.GuildText, parent: category.id,
+                topic: `${groupLabel(stage, group)} · ${t.name}: game times, check-in and room details.`,
+                permissionOverwrites: overwrites(guild, role.id, managerRoleId, { readOnly: true }),
+                reason,
+            });
+            created++;
+        }
+        let chat = group.chat_channel_id ? guild.channels.cache.get(group.chat_channel_id) : null;
+        if (!chat) {
+            chat = await guild.channels.create({
+                name: `${slug}-chat`, type: ChannelType.GuildText, parent: category.id,
+                topic: `${groupLabel(stage, group)} · ${t.name}: chat between the captains in this group.`,
+                permissionOverwrites: overwrites(guild, role.id, managerRoleId, { readOnly: false }),
+                reason,
+            });
+            created++;
+        }
+        await setGroupSpace(group.id, { roleId: role.id, announceChannelId: announce.id, chatChannelId: chat.id });
+    }
+
+    const synced = await syncStageRoles(client, t.id, t.guild_id, stage.id);
+    if (created) {
+        await sendTournamentLog(client, t.guild_id, `🗂️ Created ${stage.group_count} group space${stage.group_count === 1 ? "" : "s"} for **${t.name}** · ${stage.name} (roles and channels under <#${category.id}>).`);
+    }
+    return `${created ? `Created ${created} role${created === 1 ? "" : "s"}/channels` : "Everything already existed"}; ${synced}`;
+}
+
+// Gives each group's role to the captains of the accepted teams in that group and
+// takes it from anyone else (the roles are the bot's own, used only for this).
+export async function syncStageRoles(client, tournamentId, guildId, stageId) {
+    const { t, guild } = await context(client, tournamentId, guildId);
+    if (!t || !guild) return "nothing to sync";
+    const stage = (await getStructure(t.id)).find(s => s.id === Number(stageId));
+    if (!stage) return "nothing to sync";
+    const teams = new Map((await listTeams(t.id)).map(team => [team.id, team]));
+    await guild.members.fetch().catch(() => null); // so role.members is complete
+    let added = 0, removed = 0;
+    const problems = [];
+
+    for (const group of stage.groups) {
+        const role = group.role_id ? guild.roles.cache.get(group.role_id) : null;
+        if (!role) continue;
+        const wanted = new Set(group.teamIds
+            .map(id => teams.get(id))
+            .filter(team => team?.status === "accepted")
+            .map(team => team.captain_discord_id));
+        for (const member of role.members.values()) {
+            if (wanted.has(member.id)) continue;
+            await member.roles.remove(role, "No longer a captain in this group").then(() => removed++).catch(e => problems.push(e.message));
+        }
+        for (const userId of wanted) {
+            if (role.members.has(userId)) continue;
+            const member = await guild.members.fetch(userId).catch(() => null);
+            if (!member) { problems.push(`<@${userId}> isn't in the server`); continue; }
+            await member.roles.add(role, `Captain in ${groupLabel(stage, group)}`).then(() => added++).catch(e => problems.push(e.message));
+        }
+    }
+    if (problems.length) {
+        await sendTournamentLog(client, t.guild_id, `⚠️ Group roles for **${t.name}**: ${[...new Set(problems)].slice(0, 5).join("; ")}`);
+    }
+    return `${added} captain role${added === 1 ? "" : "s"} given, ${removed} removed`;
+}
+
+// Deletes the given channels, then categories, then roles (missing ones are skipped).
+export async function deleteSpaces(client, guildId, { roleIds = [], channelIds = [], categoryIds = [] }) {
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) return 0;
+    let deleted = 0;
+    for (const id of [...channelIds, ...categoryIds]) {
+        const channel = guild.channels.cache.get(id) ?? await guild.channels.fetch(id).catch(() => null);
+        if (channel) await channel.delete("Tournament group space no longer needed").then(() => deleted++).catch(() => {});
+    }
+    for (const id of roleIds) {
+        const role = guild.roles.cache.get(id);
+        if (role) await role.delete("Tournament group space no longer needed").then(() => deleted++).catch(() => {});
+    }
+    return deleted;
+}
+
+export async function deleteStageSpaces(client, tournamentId, guildId, stageId) {
+    const { t } = await context(client, tournamentId, guildId);
+    if (!t) return "Tournament not found.";
+    const stage = (await getStructure(t.id)).find(s => s.id === Number(stageId));
+    if (!stage) return "Stage not found.";
+    const spaces = {
+        roleIds: stage.groups.map(g => g.role_id).filter(Boolean),
+        channelIds: stage.groups.flatMap(g => [g.announce_channel_id, g.chat_channel_id]).filter(Boolean),
+        categoryIds: [stage.category_id].filter(Boolean),
+    };
+    const deleted = await deleteSpaces(client, t.guild_id, spaces);
+    for (const group of stage.groups) await setGroupSpace(group.id, {});
+    await setStageCategory(stage.id, null);
+    if (deleted) await sendTournamentLog(client, t.guild_id, `🗂️ Removed the group roles and channels for **${t.name}** · ${stage.name}.`);
+    return `Removed ${deleted} role${deleted === 1 ? "" : "s"}/channels`;
+}
+
+export async function deleteAllSpaces(client, tournamentId, guildId) {
+    const { t } = await context(client, tournamentId, guildId);
+    if (!t) return;
+    for (const stage of await getStructure(t.id)) {
+        if (stage.category_id || stage.groups.some(g => g.role_id || g.announce_channel_id || g.chat_channel_id)) {
+            await deleteStageSpaces(client, t.id, t.guild_id, stage.id);
+        }
+    }
+}
+
+// Re-syncs roles for whichever stage is running (after a captain change or a team swap).
+export async function syncActiveStageRoles(client, tournamentId, guildId) {
+    const t = await getTournament(tournamentId, guildId);
+    if (!t || t.status !== "in_progress") return;
+    const active = (await getStructure(t.id)).find(s => s.status === "active");
+    if (active) await syncStageRoles(client, t.id, t.guild_id, active.id);
+}
