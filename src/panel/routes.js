@@ -27,6 +27,7 @@ import {
     closeCheckIn, extendCheckIn, getCheckInState, openCheckIn, replaceTeam, setCheckedIn, setCheckInAuto,
 } from "../services/tournament/checkin.js";
 import { postCheckInMessages } from "../tournament/checkin.js";
+import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
 import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams } from "../services/tournament/testMode.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
@@ -375,6 +376,28 @@ export function guildRouter(client) {
     });
 
     const stageBack = (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}`; next(); };
+
+    // ---------- room info ----------
+
+    tournament.get("/stages/:stageId/room", async (req, res) => {
+        const stage = (await getStructure(req.t.id)).find(s => s.id === Number(req.params.stageId));
+        if (!stage) return res.status(404).send(views.messagePage("Not found", "Stage not found.", { user: req.user }));
+        res.send(views.roomPage({ ctx: req.ctx, t: req.t, stage, maps: MAPS, groupId: Number(req.query.group) || null }));
+    });
+
+    tournament.post("/stages/:stageId/room", (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}/room`; next(); }, action(async req => {
+        let startsAt = null;
+        try {
+            startsAt = fromInput(req.body.starts_at);
+        } catch (error) {
+            throw new TournamentError(error.message);
+        }
+        const label = await postRoomInfo(client, req.t, req.params.stageId, {
+            groupId: req.body.group_id, game: req.body.game, roomId: req.body.room_id, password: req.body.password,
+            map: req.body.map, startsAt, note: req.body.note,
+        }, req.user.id);
+        return { ok: `Room details sent to ${label}.` };
+    }));
 
     // ---------- test mode ----------
 

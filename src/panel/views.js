@@ -465,7 +465,7 @@ export function stagePage({ ctx, t, stage }) {
   ${stage.status === "active" ? `<a class="button" href="${url}/groups/${g.id}">Enter results</a>` : ""}</div>
   ${standingsTable(g.standings, stage.games)}
 </section>`).join("");
-    const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${stage.status === "active" ? `<a class="button" href="${url}/stages/${stage.id}/checkin">Check-in${stage.checkin_status === "open" ? " (open)" : ""}</a>` : ""}${gamesForm}${visibility}${advance}</div></div>
+    const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${stage.status === "active" ? `<a class="button" href="${url}/stages/${stage.id}/room">Room info</a><a class="button" href="${url}/stages/${stage.id}/checkin">Check-in${stage.checkin_status === "open" ? " (open)" : ""}</a>` : ""}${gamesForm}${visibility}${advance}</div></div>
 <p class="muted small">Visibility: <b>${h(VISIBILITY_LABELS[stage.results_visibility])}</b>. Public standings are posted to the results channel${t.results_channel_id ? "" : ` (none set yet: pick one in <a href="${url}/settings">Settings</a>)`} and update when you save results. Top ${h(stage.advance_per_group || "—")} per group${stage.wildcards ? ` + ${h(stage.wildcards)} wildcards` : ""} advance.</p>
 ${spaceCard(ctx, t, stage)}
 ${groups}`;
@@ -566,6 +566,34 @@ ${groupCards}`;
     return tournamentLayout({
         ctx, t, active: "groups", title: "Check-in",
         crumb: [["Groups & results", `${base(ctx.guild, t)}/draw`], [stage.name, `${base(ctx.guild, t)}/stages/${stage.id}`], ["Check-in"]],
+        body,
+    });
+}
+
+// ---------- tournament: room info ----------
+
+export function roomPage({ ctx, t, stage, maps, groupId }) {
+    const url = `${base(ctx.guild, t)}/stages/${stage.id}/room`;
+    const groupOptions = stage.groups.map(g => `<option value="${g.id}"${g.id === groupId ? " selected" : ""}>${h(groupLabel(stage, g))}${g.announce_channel_id ? "" : " (no channel yet)"}</option>`).join("");
+    const body = `<h1>Room info · ${h(stage.name)}</h1>
+<section class="card narrow-left">
+  <p class="muted small">Sends the room details to the group's announcements channel and pings its captains. Only staff can see this page.</p>
+  <form method="post" action="${url}" class="stack">
+    <label>Group<select name="group_id" required>${groupOptions}</select></label>
+    <div class="grid-form">
+      <label>Game<input type="number" name="game" min="1" max="20" value="1" required></label>
+      <label>Map<select name="map"><option value="">—</option>${maps.map(m => `<option>${h(m)}</option>`).join("")}</select></label>
+      <label>Room ID<input name="room_id" maxlength="30" required autocomplete="off"></label>
+      <label>Password<input name="password" maxlength="30" autocomplete="off"></label>
+      <label>Starts at (${h(zoneLabel())}, optional)<input type="datetime-local" name="starts_at"></label>
+    </div>
+    <label>Note (optional)<input name="note" maxlength="1000"></label>
+    <div><button class="primary" data-confirm-button="Send these room details to the group?">Send room info</button></div>
+  </form>
+</section>`;
+    return tournamentLayout({
+        ctx, t, active: "groups", title: "Room info",
+        crumb: [["Groups & results", `${base(ctx.guild, t)}/draw`], [stage.name, `${base(ctx.guild, t)}/stages/${stage.id}`], ["Room info"]],
         body,
     });
 }
