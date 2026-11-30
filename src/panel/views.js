@@ -327,15 +327,22 @@ function teamCard(guild, t, team, names, blocked) {
     }
     controls += blockControls(url, team, names, blocked);
     const kind = { pending: "pending", accepted: "ok", waitlisted: "wait", denied: "bad", withdrawn: "bad" }[team.status];
-    return `<article class="team">
-  <div class="team-head">
-    ${team.logo_url ? `<img class="logo" src="${h(team.logo_url)}" alt="" referrerpolicy="no-referrer">` : ""}
-    <div><strong>${h(team.name)}</strong> <span class="muted">[${h(team.tag)}]</span> ${team.vip ? badge("VIP", "vip") : ""} ${team.is_bot ? badge("Bot", "draft") : ""} ${badge(TEAM_STATUS_LABELS[team.status], kind)}
-    <div class="muted small">Captain ${h(names.get(team.captain_discord_id) ?? team.captain_discord_id)}${team.registered_by !== team.captain_discord_id ? ` · applied by ${h(names.get(team.registered_by) ?? team.registered_by)}` : ""} · registered ${fmtDate(team.registered_at)}${team.status_reason ? ` · ${h(team.status_reason)}` : ""}</div></div>
+    // A compact row (logo, name, tag, badges, captain, player count); click to open the
+    // roster and actions. Teams awaiting verification start open.
+    const captain = h(names.get(team.captain_discord_id) ?? (team.is_bot ? "bot" : team.captain_discord_id));
+    return `<details class="team"${team.status === "pending" ? " open" : ""}>
+  <summary class="team-row">
+    ${team.logo_url ? `<img class="logo" src="${h(team.logo_url)}" alt="" referrerpolicy="no-referrer">` : `<span class="logo noicon">${h(team.tag.slice(0, 3))}</span>`}
+    <span class="team-name"><strong>${h(team.name)}</strong> <span class="muted">[${h(team.tag)}]</span></span>
+    <span class="team-meta muted small">${icon("users-three")} ${team.players.length} · ${icon("crown")} ${captain}</span>
+    <span class="team-badges">${team.vip ? badge("VIP", "vip") : ""}${team.is_bot ? badge("Bot", "draft") : ""}${badge(TEAM_STATUS_LABELS[team.status], kind)}</span>
+  </summary>
+  <div class="team-body">
+    <div class="muted small">Captain ${captain}${team.registered_by !== team.captain_discord_id ? ` · applied by ${h(names.get(team.registered_by) ?? team.registered_by)}` : ""} · registered ${fmtDate(team.registered_at)}${team.status_reason ? ` · ${h(team.status_reason)}` : ""}</div>
+    ${playerTable({ ...team, min_players: t.min_players }, names)}
+    ${controls}
   </div>
-  ${playerTable({ ...team, min_players: t.min_players }, names)}
-  ${controls}
-</article>`;
+</details>`;
 }
 
 export const TEAM_TABS = {
