@@ -1,6 +1,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, PermissionsBitField } from "discord.js";
 import { tournamentEvents } from "../services/tournament/events.js";
-import { getTournament, setChannels, teamCounts, STATUS_LABELS } from "../services/tournament/tournaments.js";
+import { getTournament, messageText, setChannels, teamCounts, STATUS_LABELS } from "../services/tournament/tournaments.js";
+import { MESSAGE_KINDS } from "../services/tournament/presets.js";
 import { getStageStandings, setGroupMessage } from "../services/tournament/results.js";
 import { getStructure } from "../services/tournament/draw.js";
 import { syncAllCaptainRoles, syncTeamCaptainRole } from "./captainRoles.js";
@@ -51,6 +52,55 @@ export async function postSignupMessage(client, t, channelId) {
     const message = await channel.send(signupMessage(t, await teamCounts(t.id)));
     await setChannels(t.id, { signup_channel_id: channel.id, signup_message_id: message.id });
     return message;
+}
+
+// ---------- rules / information embeds ----------
+
+function tournamentMessageEmbed(t, kind) {
+    const { label, emoji } = MESSAGE_KINDS[kind];
+    return new EmbedBuilder()
+        .setColor(COLOUR)
+        .setTitle(`${emoji} ${label} · ${t.name}`.slice(0, 256))
+        .setDescription(messageText(t, kind));
+}
+
+// Posts the rules or information embed to channelId, editing the existing message
+// when it's already in that channel and moving it when the channel changed.
+export async function postTournamentMessage(client, t, kind, channelId) {
+    const channel = await client.channels.fetch(channelId).catch(() => null);
+    if (!channel?.isTextBased() || channel.guildId !== t.guild_id) throw new PostError("That channel isn't in this server.");
+    if (!canPost(channel)) throw new PostError(`I can't post in #${channel.name} (need View Channel, Send Messages, Embed Links).`);
+
+    const payload = { embeds: [tournamentMessageEmbed(t, kind)] };
+    const oldChannelId = t[`${kind}_channel_id`];
+    const oldMessageId = t[`${kind}_message_id`];
+    if (oldChannelId === channel.id && oldMessageId) {
+        const existing = await channel.messages.fetch(oldMessageId).catch(() => null);
+        if (existing) {
+            await existing.edit(payload);
+            return existing;
+        }
+    } else {
+        await deleteMessage(client, oldChannelId, oldMessageId);
+    }
+    const message = await channel.send(payload);
+    await setChannels(t.id, { [`${kind}_channel_id`]: channel.id, [`${kind}_message_id`]: message.id });
+    return message;
+}
+
+// After the text changes: update the posted message, if there is one.
+export async function refreshTournamentMessage(client, t, kind) {
+    const channelId = t[`${kind}_channel_id`];
+    const messageId = t[`${kind}_message_id`];
+    if (!channelId || !messageId) return false;
+    const channel = await client.channels.fetch(channelId).catch(() => null);
+    const message = await channel?.messages?.fetch(messageId).catch(() => null);
+    if (!message) {
+        await setChannels(t.id, { [`${kind}_message_id`]: null });
+        return false;
+    }
+    await message.edit({ embeds: [tournamentMessageEmbed(t, kind)] });
+    return true;
 }
 
 async function deleteMessage(client, channelId, messageId) {

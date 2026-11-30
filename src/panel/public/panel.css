@@ -46,6 +46,8 @@ button.small { padding: .2rem .6rem; font-size: .85rem; }
 button.link { background: none; border: none; color: var(--muted); padding: 0; }
 
 input, select { font: inherit; color: var(--text); background: #11141c; border: 1px solid var(--line); border-radius: 7px; padding: .4rem .6rem; width: 100%; }
+textarea { font: 14px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; color: var(--text); background: #11141c; border: 1px solid var(--line); border-radius: 7px; padding: .6rem .7rem; width: 100%; resize: vertical; }
+textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 input:disabled { opacity: .5; }
 input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 label { display: block; font-size: .85rem; color: var(--muted); }
@@ -86,6 +88,39 @@ td.total { font-weight: 700; text-align: center; }
 .team-head { display: flex; gap: .8rem; align-items: center; margin-bottom: .5rem; }
 .logo { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; }
 details summary { cursor: pointer; color: var(--muted); margin: 1rem 0 .6rem; }
+
+/* side menu */
+.with-nav { display: flex; align-items: flex-start; min-height: calc(100vh - 57px); }
+.with-nav main { flex: 1; min-width: 0; margin: 0; max-width: 1200px; }
+.sidenav { width: 230px; flex-shrink: 0; position: sticky; top: 0; padding: 1.2rem .8rem; border-right: 1px solid var(--line); min-height: calc(100vh - 57px); background: #12141c; }
+.sidenav a { display: flex; justify-content: space-between; align-items: center; color: var(--text); padding: .5rem .7rem; border-radius: 7px; margin-bottom: .15rem; }
+.sidenav a:hover { background: #1d2130; text-decoration: none; }
+.sidenav a.active { background: rgba(157, 0, 255, .22); color: #fff; font-weight: 600; }
+.sidenav .nav-back { color: var(--muted); font-size: .85rem; margin-bottom: .6rem; }
+.nav-title { font-weight: 700; padding: .2rem .7rem .7rem; margin-bottom: .4rem; border-bottom: 1px solid var(--line); word-break: break-word; }
+.nav-title div { margin-top: .3rem; }
+.count { display: inline-block; min-width: 1.4rem; text-align: center; font-size: .75rem; font-weight: 700; padding: 0 .4rem; border-radius: 999px; background: var(--accent); color: #fff; }
+@media (max-width: 800px) {
+    .with-nav { flex-direction: column; }
+    .sidenav { position: static; width: 100%; min-height: 0; border-right: none; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: .3rem; }
+    .nav-title, .sidenav .nav-back { width: 100%; }
+}
+
+/* tabs, checklist, misc */
+.tabs { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.tab { color: var(--muted); padding: .5rem .9rem; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tab:hover { color: var(--text); text-decoration: none; }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.tab .count { background: #2a2f3d; color: var(--text); }
+.tab.active .count { background: var(--accent); color: #fff; }
+.checklist { list-style: none; padding: 0; margin: 0; }
+.checklist li { padding: .25rem 0; }
+.checklist li.done a { color: var(--muted); }
+.stats a { display: block; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .6rem 1rem; min-width: 130px; color: var(--text); }
+.stats a:hover { border-color: var(--accent); text-decoration: none; }
+.stats a span { display: block; color: var(--muted); font-size: .8rem; }
+.narrow-left { max-width: 560px; }
+details.more summary { margin: .6rem 0 0; font-size: .85rem; }
 
 .guilds { display: flex; gap: 1rem; flex-wrap: wrap; }
 .guild { display: flex; align-items: center; gap: .7rem; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .8rem 1.1rem; color: var(--text); }

@@ -1,5 +1,6 @@
 import { q, TournamentError } from "./db.js";
 import { emit } from "./events.js";
+import { MESSAGE_KINDS, MESSAGE_LIMIT, presetInfo, presetRules } from "./presets.js";
 
 // Tournament records and their lifecycle:
 //   draft -> registration (sign-ups + roster edits open) -> closed -> in_progress -> completed
@@ -60,6 +61,8 @@ function checkConsistency(t) {
 export async function createTournament(guildId, input, createdBy) {
     const settings = { ...DEFAULTS, ...parseSettings(input) };
     checkConsistency(settings);
+    settings.rules_text = presetRules(settings);
+    settings.info_text = presetInfo(settings);
     const keys = Object.keys(settings);
     const result = await q(null, `
         INSERT INTO tournaments (guild_id, created_by, ${keys.join(", ")})
@@ -148,8 +151,28 @@ export async function setTournamentLogChannel(guildId, channelId) {
     `, [guildId, channelId || null]);
 }
 
+// ---------- rules / information embeds ----------
+
+// The text to show for "rules" or "info": what an admin saved, or the preset for
+// tournaments created before these existed.
+export function messageText(t, kind) {
+    return t[`${kind}_text`] ?? MESSAGE_KINDS[kind].preset(t);
+}
+
+export async function setMessageText(t, kind, text) {
+    if (!MESSAGE_KINDS[kind]) throw new TournamentError("Unknown message.");
+    const clean = String(text ?? "").replace(/\r\n/g, "\n").trim();
+    if (!clean) throw new TournamentError(`${MESSAGE_KINDS[kind].label} text can't be empty.`);
+    if (clean.length > MESSAGE_LIMIT) throw new TournamentError(`${MESSAGE_KINDS[kind].label} text is ${clean.length} characters; the limit is ${MESSAGE_LIMIT}.`);
+    await q(null, `UPDATE tournaments SET ${kind}_text = ? WHERE id = ?`, [clean, t.id]);
+    return { ...t, [`${kind}_text`]: clean };
+}
+
 export async function setChannels(tournamentId, fields) {
-    const allowed = ["signup_channel_id", "signup_message_id", "results_channel_id"];
+    const allowed = [
+        "signup_channel_id", "signup_message_id", "results_channel_id",
+        "rules_channel_id", "rules_message_id", "info_channel_id", "info_message_id",
+    ];
     const keys = Object.keys(fields).filter(k => allowed.includes(k));
     if (!keys.length) return;
     await q(null, `UPDATE tournaments SET ${keys.map(k => `${k} = ?`).join(", ")} WHERE id = ?`, [...keys.map(k => fields[k]), tournamentId]);

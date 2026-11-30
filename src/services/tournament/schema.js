@@ -181,6 +181,13 @@ const TABLES = [
 // existing tables, so these are added when missing (works on MySQL and MariaDB).
 const COLUMNS = [
     ["tournaments", "captain_role_id", "VARCHAR(30) DEFAULT NULL"],
+    // Rules and information embeds: admin-written text and where each is posted.
+    ["tournaments", "rules_text", "TEXT DEFAULT NULL"],
+    ["tournaments", "rules_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "rules_message_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "info_text", "TEXT DEFAULT NULL"],
+    ["tournaments", "info_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "info_message_id", "VARCHAR(30) DEFAULT NULL"],
 ];
 
 async function ensureColumn(db, table, column, definition) {

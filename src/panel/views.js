@@ -1,21 +1,31 @@
-import { STATUS_LABELS, SETTINGS } from "../services/tournament/tournaments.js";
+import { STATUS_LABELS, SETTINGS, messageText } from "../services/tournament/tournaments.js";
 import { TEAM_STATUS_LABELS } from "../services/tournament/teams.js";
 import { VISIBILITY_LABELS } from "../services/tournament/results.js";
 import { PLACEMENT_POINTS, KILL_POINTS } from "../services/tournament/scoring.js";
 import { ignHasTag } from "../services/tournament/rules.js";
+import { MESSAGE_KINDS, MESSAGE_LIMIT } from "../services/tournament/presets.js";
 
 // Server-rendered pages for the web panel. Every value from the database or Discord
 // goes through h() before it reaches the HTML.
+//
+// Pages inside a server show a side menu: the server menu (Tournaments, Ban list,
+// Settings), and inside a tournament the tournament menu (Overview, Registrations,
+// Roster changes, Groups & results, Discord messages, Settings).
 
 export const h = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[c]);
 
 const base = (g, t) => `/g/${g.id}` + (t ? `/t/${t.id}` : "");
 const fmtDate = d => (d ? new Date(d).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : "");
 const badge = (text, kind) => `<span class="badge badge-${h(kind)}">${h(text)}</span>`;
+const count = n => (n ? `<span class="count">${h(n)}</span>` : "");
 
-function layout({ title, user, guild, crumbs = [], flash = {}, body }) {
+function layout({ title, user, guild, crumbs = [], flash = {}, body, nav }) {
     const avatar = user?.avatar ? `https://cdn.discordapp.com/avatars/${h(user.id)}/${h(user.avatar)}.png?size=64` : null;
     const trail = [`<a href="/">Panel</a>`, ...crumbs.map(([label, href]) => (href ? `<a href="${h(href)}">${h(label)}</a>` : `<span>${h(label)}</span>`))].join(" › ");
+    const content = `${user ? `<nav class="crumbs">${trail}</nav>` : ""}
+  ${flash.ok ? `<div class="flash ok">${h(flash.ok)}</div>` : ""}
+  ${flash.err ? `<div class="flash err">${h(flash.err)}</div>` : ""}
+  ${body}`;
     return `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -28,12 +38,42 @@ function layout({ title, user, guild, crumbs = [], flash = {}, body }) {
   ${user ? `<div class="me">${avatar ? `<img src="${avatar}" alt="">` : ""}<span>${h(user.name)}</span>
     <form method="post" action="/logout"><button class="link">Log out</button></form></div>` : ""}
 </header>
-<main>
-  ${user ? `<nav class="crumbs">${trail}</nav>` : ""}
-  ${flash.ok ? `<div class="flash ok">${h(flash.ok)}</div>` : ""}
-  ${flash.err ? `<div class="flash err">${h(flash.err)}</div>` : ""}
-  ${body}
-</main></body></html>`;
+${nav ? `<div class="with-nav"><aside class="sidenav">${nav}</aside><main>${content}</main></div>` : `<main>${content}</main>`}
+</body></html>`;
+}
+
+function navLink(href, label, active, extra = "") {
+    return `<a href="${h(href)}" class="${active ? "active" : ""}">${label}${extra}</a>`;
+}
+
+function guildNav(guild, active) {
+    return `<div class="nav-title">${h(guild.name)}</div>
+${navLink(base(guild), "🏆 Tournaments", active === "tournaments")}
+${navLink(`${base(guild)}/bans`, "🚫 Ban list", active === "bans")}
+${navLink(`${base(guild)}/settings`, "⚙️ Settings", active === "settings")}`;
+}
+
+// nav = { pending, requests } counts for the menu badges.
+function tournamentNav(guild, t, active, nav = {}) {
+    const url = base(guild, t);
+    return `<a class="nav-back" href="${base(guild)}">← All tournaments</a>
+<div class="nav-title">${h(t.name)}<div>${badge(STATUS_LABELS[t.status], t.status)}</div></div>
+${navLink(url, "📊 Overview", active === "overview")}
+${navLink(`${url}/teams`, "📝 Registrations", active === "teams", count(nav.pending))}
+${navLink(`${url}/requests`, "✏️ Roster changes", active === "requests", count(nav.requests))}
+${navLink(`${url}/draw`, "🎲 Groups &amp; results", active === "groups")}
+${navLink(`${url}/messages`, "💬 Discord messages", active === "messages")}
+${navLink(`${url}/settings`, "⚙️ Settings", active === "settings")}`;
+}
+
+function tournamentLayout({ ctx, t, active, title, crumb, body }) {
+    return layout({
+        ...ctx,
+        title: `${t.name} · ${title}`,
+        crumbs: [[ctx.guild.name, base(ctx.guild)], [t.name, base(ctx.guild, t)], ...(crumb ?? [[title]])],
+        nav: tournamentNav(ctx.guild, t, active, ctx.nav),
+        body,
+    });
 }
 
 // ---------- login / messages ----------
@@ -59,18 +99,14 @@ export function guildsPage({ user, guilds, flash }) {
     return layout({ title: "Servers", user, flash, body: `<h1>Your servers</h1><div class="guilds">${list}</div>` });
 }
 
-// ---------- server home ----------
+// ---------- server pages ----------
 
-export function guildHomePage({ user, guild, flash, tournaments, logChannelId, channels }) {
-    const logOptions = channels.map(c => `<option value="${h(c.id)}"${c.id === logChannelId ? " selected" : ""}>#${h(c.name)}</option>`).join("");
-    const logsCard = `<section class="card side">
-  <h2>Tournament logs</h2>
-  <p class="muted small">Registrations, reviews, draws, results, bans and captain roles are logged here instead of the general bot logs.</p>
-  <form method="post" action="/g/${h(guild.id)}/settings/logs" class="stack">
-    <select name="channel_id"><option value="">Use the general bot logs</option>${logOptions}</select>
-    <button>Save</button>
-  </form>
-</section>`;
+function channelSelect(name, channels, selected, { required = true, empty = "Pick a channel…" } = {}) {
+    return `<select name="${h(name)}"${required ? " required" : ""}><option value="">${h(empty)}</option>${channels.map(c =>
+        `<option value="${h(c.id)}"${c.id === selected ? " selected" : ""}>#${h(c.name)}</option>`).join("")}</select>`;
+}
+
+export function guildHomePage({ user, guild, flash, tournaments }) {
     const rows = tournaments.map(t => `<tr>
   <td><a href="${base(guild, t)}">${h(t.name)}</a></td>
   <td>${badge(STATUS_LABELS[t.status], t.status)}</td>
@@ -80,10 +116,11 @@ export function guildHomePage({ user, guild, flash, tournaments, logChannelId, c
     return layout({
         title: guild.name, user, guild, flash,
         crumbs: [[guild.name]],
-        body: `<div class="split">
+        nav: guildNav(guild, "tournaments"),
+        body: `<h1>Tournaments</h1>
+<div class="split">
 <section class="card grow">
-  <div class="row-between"><h2>Tournaments</h2><a class="button" href="/g/${h(guild.id)}/bans">Ban list</a></div>
-  ${tournaments.length ? `<table><thead><tr><th>Name</th><th>Status</th><th>Teams</th><th>Created</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">No tournaments yet.</p>`}
+  ${tournaments.length ? `<table><thead><tr><th>Name</th><th>Status</th><th>Teams</th><th>Created</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">No tournaments yet. Create one to get started.</p>`}
 </section>
 <section class="card side">
   <h2>New tournament</h2>
@@ -94,18 +131,74 @@ export function guildHomePage({ user, guild, flash, tournaments, logChannelId, c
     <label>VIP tickets<input name="vip_tickets" type="number" min="0" max="512" value="0"></label>
     <button class="primary">Create</button>
   </form>
-  <p class="muted small">More settings are on the tournament page. You can also use <code>/tournament create</code>.</p>
-</section></div>
-<div class="split">${logsCard}</div>`,
+  <p class="muted small">Rules and information start from a preset you can edit. More settings are in the tournament's Settings.</p>
+</section></div>`,
     });
 }
 
-// ---------- tournament overview ----------
-
-function channelSelect(name, channels, selected) {
-    return `<select name="${h(name)}" required><option value="">Pick a channel…</option>${channels.map(c =>
-        `<option value="${h(c.id)}"${c.id === selected ? " selected" : ""}>#${h(c.name)}</option>`).join("")}</select>`;
+export function guildSettingsPage({ user, guild, flash, logChannelId, channels }) {
+    return layout({
+        title: "Settings", user, guild, flash,
+        crumbs: [[guild.name, base(guild)], ["Settings"]],
+        nav: guildNav(guild, "settings"),
+        body: `<h1>Server settings</h1>
+<section class="card narrow-left">
+  <h2>Tournament logs</h2>
+  <p class="muted small">Registrations, reviews, roster changes, draws, results, bans, blocks and captain roles are logged here instead of the general bot logs.</p>
+  <form method="post" action="/g/${h(guild.id)}/settings/logs" class="stack">
+    ${channelSelect("channel_id", channels, logChannelId, { required: false, empty: "Use the general bot logs" })}
+    <button>Save</button>
+  </form>
+</section>`,
+    });
 }
+
+function blocksSection(guild, blocks, names) {
+    const rows = blocks.map(b => `<tr>
+  <td>${h(names.get(b.discord_id) ?? b.discord_id)}</td>
+  <td>${h(b.reason ?? "")}</td>
+  <td class="muted">${h(names.get(b.created_by) ?? b.created_by ?? "")} · ${fmtDate(b.created_at)}</td>
+  <td><form method="post" action="/g/${h(guild.id)}/blocks/${h(b.discord_id)}/delete"><button class="small">Unblock</button></form></td>
+</tr>`).join("");
+    return `<section class="card"><h2>Blocked from applying</h2>
+${blocks.length ? `<table><thead><tr><th>User</th><th>Reason</th><th>Added</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">Nobody is blocked.</p>`}
+<p class="muted small">Blocked users can't send applications or roster edits in any tournament here, but can still play on someone else's team. Block someone from a team on the Registrations page, or by ID here.</p>
+<form method="post" action="/g/${h(guild.id)}/blocks" class="inline-form">
+  <input name="discord_id" inputmode="numeric" maxlength="25" placeholder="Discord user ID" required>
+  <input name="reason" maxlength="500" placeholder="Reason (optional)">
+  <button class="danger">Block</button>
+</form></section>`;
+}
+
+export function bansPage({ user, guild, flash, bans, blocks, names }) {
+    const rows = bans.map(b => `<tr>
+  <td>${b.game_id ? `<code>${h(b.game_id)}</code>` : "—"}</td>
+  <td>${b.discord_id ? h(names.get(b.discord_id) ?? b.discord_id) : "—"}</td>
+  <td>${h(b.reason ?? "")}</td>
+  <td class="muted">${h(names.get(b.created_by) ?? b.created_by ?? "")} · ${fmtDate(b.created_at)}</td>
+  <td><form method="post" action="/g/${h(guild.id)}/bans/${b.id}/delete" data-confirm="Lift this ban?"><button class="danger small">Lift</button></form></td>
+</tr>`).join("");
+    return layout({
+        title: "Ban list", user, guild, flash,
+        crumbs: [[guild.name, base(guild)], ["Ban list"]],
+        nav: guildNav(guild, "bans"),
+        body: `<h1>Ban list</h1>
+<div class="split">
+<section class="card grow"><h2>Banned from tournaments</h2>
+${bans.length ? `<table><thead><tr><th>Player ID</th><th>Discord</th><th>Reason</th><th>Added</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">Nobody is banned.</p>`}
+<p class="muted small">Teams with a banned player or captain are denied automatically when they register or edit their roster.</p></section>
+<section class="card side"><h2>Add ban</h2>
+<form method="post" action="/g/${h(guild.id)}/bans" class="stack">
+  <label>PUBG player ID<input name="game_id" inputmode="numeric" maxlength="15"></label>
+  <label>Discord user ID<input name="discord_id" inputmode="numeric" maxlength="25"></label>
+  <label>Reason<input name="reason" maxlength="500"></label>
+  <button class="danger">Ban</button>
+</form><p class="muted small">Fill in either or both IDs.</p></section></div>
+${blocksSection(guild, blocks, names)}`,
+    });
+}
+
+// ---------- tournament: overview ----------
 
 function statusActions(guild, t) {
     const action = (value, label, kind = "", confirm = "") => `<form method="post" action="${base(guild, t)}/status"${confirm ? ` data-confirm="${h(confirm)}"` : ""}>
@@ -117,22 +210,44 @@ function statusActions(guild, t) {
         buttons.push(`<a class="button primary" href="${base(guild, t)}/draw">Draw groups</a>`);
         buttons.push(action("open", "Reopen registration"));
     }
-    if (["in_progress", "completed"].includes(t.status)) buttons.push(`<a class="button primary" href="${base(guild, t)}/draw">Stages &amp; results</a>`);
     if (!["completed", "cancelled"].includes(t.status)) buttons.push(action("cancel", "Cancel tournament", "danger", "Cancel this tournament for good?"));
     return `<div class="actions">${buttons.join("")}</div>`;
 }
 
-function settingsForm(guild, t) {
-    const locked = ["in_progress", "completed", "cancelled"].includes(t.status);
-    const playerLocked = !["draft", "registration"].includes(t.status);
-    const fields = Object.entries(SETTINGS).map(([key, spec]) => {
-        const disabled = key !== "name" && (locked || (spec.playerRule && playerLocked));
-        const attrs = spec.type === "int" ? `type="number" min="${spec.min}" max="${spec.max}"` : `maxlength="${spec.max}"`;
-        return `<label>${h(spec.label)}<input name="${key}" ${attrs} value="${h(t[key])}"${disabled ? " disabled" : ""}></label>`;
-    }).join("");
-    return `<form method="post" action="${base(guild, t)}/settings" class="grid-form">${fields}<div><button>Save settings</button></div></form>
-<p class="muted small">Games per stage is a placeholder (1 day = ${h(t.games_per_stage)} games). Player rules lock when registration closes; everything except the name locks when groups are drawn.</p>`;
+const NEXT_STEPS = {
+    draft: "Post the sign-up message, rules and information under Discord messages, then open registration.",
+    registration: "Teams are signing up. Verify them under Registrations and review roster changes.",
+    closed: "Registration is closed. Draw the groups under Groups & results when you're ready.",
+    in_progress: "The tournament is running. Enter results under Groups & results.",
+    completed: "This tournament is finished.",
+    cancelled: "This tournament was cancelled.",
+};
+
+export function overviewPage({ ctx, t, counts, requestCount, logChannelId }) {
+    const url = base(ctx.guild, t);
+    const check = (done, label, href) => `<li class="${done ? "done" : ""}">${done ? "✅" : "⬜"} <a href="${href}">${h(label)}</a></li>`;
+    const body = `<div class="row-between"><h1>${h(t.name)} ${badge(STATUS_LABELS[t.status], t.status)}</h1>${statusActions(ctx.guild, t)}</div>
+<div class="stats">
+  <a href="${url}/teams?tab=accepted"><b>${counts.accepted}</b>/${h(t.max_teams)}<span>accepted</span></a>
+  <a href="${url}/teams?tab=pending"><b>${counts.pending}</b><span>awaiting verification</span></a>
+  <a href="${url}/teams?tab=waitlisted"><b>${counts.waitlisted}</b><span>waitlisted</span></a>
+  <a href="${url}/teams?tab=accepted"><b>${counts.vipUsed}</b>/${h(t.vip_tickets)}<span>VIP tickets used</span></a>
+  <a href="${url}/requests"><b>${requestCount}</b><span>roster changes</span></a>
+</div>
+<div class="split">
+<section class="card grow"><h2>Next step</h2><p>${h(NEXT_STEPS[t.status])}</p></section>
+<section class="card side"><h2>Setup checklist</h2><ul class="checklist">
+  ${check(t.signup_message_id, "Sign-up message posted", `${url}/messages`)}
+  ${check(t.rules_message_id, "Rules posted", `${url}/messages`)}
+  ${check(t.info_message_id, "Information posted", `${url}/messages`)}
+  ${check(t.results_channel_id, "Results channel set", `${url}/settings`)}
+  ${check(t.captain_role_id, "Captain role set", `${url}/settings`)}
+  ${check(logChannelId, "Tournament logs channel set", `${base(ctx.guild)}/settings`)}
+</ul></section></div>`;
+    return tournamentLayout({ ctx, t, active: "overview", title: "Overview", crumb: [], body });
 }
+
+// ---------- tournament: registrations ----------
 
 function playerTable(team, names) {
     const rows = team.players.map((p, i) => `<tr>
@@ -150,10 +265,11 @@ function blockControls(url, team, names, blocked) {
         return `<form method="post" action="${url}/unblock" class="inline-form">
   ${badge("🚫 Applicant blocked", "bad")}<button>Unblock ${who}</button></form>`;
     }
-    return `<form method="post" action="${url}/block" class="inline-form" data-confirm="Stop ${who} from sending applications and roster edits in every tournament here?">
+    return `<details class="more"><summary>More actions</summary>
+<form method="post" action="${url}/block" class="inline-form" data-confirm="Stop ${who} from sending applications and roster edits in every tournament here?">
   <input name="reason" placeholder="Reason for blocking (optional)" maxlength="500">
   <button class="danger">🚫 Block ${who} from applying</button>
-</form>`;
+</form></details>`;
 }
 
 function teamCard(guild, t, team, names, blocked) {
@@ -196,6 +312,28 @@ function teamCard(guild, t, team, names, blocked) {
 </article>`;
 }
 
+export const TEAM_TABS = {
+    pending: { label: "Awaiting verification", statuses: ["pending"], empty: "No teams are waiting for verification." },
+    accepted: { label: "Accepted", statuses: ["accepted"], empty: "No teams accepted yet." },
+    waitlisted: { label: "Waitlist", statuses: ["waitlisted"], empty: "Nobody is on the waitlist.", note: "VIP teams first, then in the order they were verified. They're promoted automatically when a slot opens." },
+    inactive: { label: "Denied / withdrawn", statuses: ["denied", "withdrawn"], empty: "No denied or withdrawn applications." },
+};
+
+export function teamsPage({ ctx, t, teams, tab, names, blocked }) {
+    const url = `${base(ctx.guild, t)}/teams`;
+    const tabs = Object.entries(TEAM_TABS).map(([key, info]) => {
+        const n = teams.filter(team => info.statuses.includes(team.status)).length;
+        return `<a href="${url}?tab=${key}" class="tab ${key === tab ? "active" : ""}">${h(info.label)} <span class="count">${n}</span></a>`;
+    }).join("");
+    const info = TEAM_TABS[tab];
+    const list = teams.filter(team => info.statuses.includes(team.status));
+    const body = `<h1>Registrations</h1>
+<nav class="tabs">${tabs}</nav>
+${info.note ? `<p class="muted small">${h(info.note)}</p>` : ""}
+${list.length ? list.map(team => teamCard(ctx.guild, t, team, names, blocked)).join("") : `<section class="card"><p class="muted">${h(info.empty)}</p></section>`}`;
+    return tournamentLayout({ ctx, t, active: "teams", title: "Registrations", body });
+}
+
 function requestCard(guild, t, request, names) {
     const r = request.roster;
     const team = { tag: r.tag, players: r.players.map(p => ({ ign: p.ign, game_id: p.gameId, discord_id: p.discordId })), min_players: t.min_players };
@@ -210,68 +348,14 @@ function requestCard(guild, t, request, names) {
 </article>`;
 }
 
-function captainRoleCard(guild, t, roles) {
-    const current = roles.find(r => r.id === t.captain_role_id);
-    const options = roles.map(r => `<option value="${h(r.id)}"${r.id === t.captain_role_id ? " selected" : ""}${r.problem && r.id !== t.captain_role_id ? " disabled" : ""}>@${h(r.name)}${r.problem ? " (bot can't assign)" : ""}</option>`).join("");
-    return `<section class="card">
-    <h2>Captain role</h2>
-    <p class="muted small">Given to each accepted team's captain and removed when the team leaves or the tournament ends. Only people the bot gave it to lose it.</p>
-    ${current?.problem ? `<p class="flash err">${h(current.problem)}</p>` : ""}
-    <form method="post" action="${base(guild, t)}/captain-role" class="stack">
-      <select name="role_id"><option value="">No captain role</option>${options}</select>
-      <button>Save</button>
-    </form>
-    <p class="muted small">Roles marked "bot can't assign" are above the bot's own role or need Manage Roles.</p>
-  </section>`;
+export function requestsPage({ ctx, t, requests, names }) {
+    const body = `<h1>Roster changes</h1>
+<p class="muted small">Changes captains asked for after their team was accepted or waitlisted. The current roster stays until you approve. The proposed roster is shown.</p>
+${requests.length ? requests.map(r => requestCard(ctx.guild, t, r, names)).join("") : `<section class="card"><p class="muted">No roster changes waiting.</p></section>`}`;
+    return tournamentLayout({ ctx, t, active: "requests", title: "Roster changes", body });
 }
 
-export function tournamentPage({ user, guild, flash, t, counts, teams, requests, channels, roles, names, blocked }) {
-    const card = team => teamCard(guild, t, team, names, blocked);
-    const section = (status, title) => {
-        const list = teams.filter(team => team.status === status);
-        if (!list.length) return "";
-        return `<h3>${h(title)} (${list.length})</h3>${list.map(card).join("")}`;
-    };
-    const inactive = teams.filter(team => ["denied", "withdrawn"].includes(team.status));
-    return layout({
-        title: t.name, user, guild, flash,
-        crumbs: [[guild.name, base(guild)], [t.name]],
-        body: `<div class="row-between"><h1>${h(t.name)} ${badge(STATUS_LABELS[t.status], t.status)}</h1>${statusActions(guild, t)}</div>
-<div class="stats">
-  <div><b>${counts.accepted}</b>/${h(t.max_teams)}<span>accepted</span></div>
-  <div><b>${counts.pending}</b><span>awaiting verification</span></div>
-  <div><b>${counts.waitlisted}</b><span>waitlisted</span></div>
-  <div><b>${counts.vipUsed}</b>/${h(t.vip_tickets)}<span>VIP tickets used</span></div>
-  <div><b>${requests.length}</b><span>roster changes</span></div>
-</div>
-<div class="split">
-<section class="card grow">
-  ${requests.length ? `<h2>Roster change requests</h2>${requests.map(r => requestCard(guild, t, r, names)).join("")}` : ""}
-  <h2>Teams</h2>
-  ${teams.length ? "" : `<p class="muted">No teams yet. Post the sign-up message and open registration.</p>`}
-  ${section("pending", "Awaiting verification")}
-  ${section("accepted", "Accepted")}
-  ${section("waitlisted", "Waitlist (VIP first, then queue order)")}
-  ${inactive.length ? `<details><summary>Denied / withdrawn (${inactive.length})</summary>${inactive.map(card).join("")}</details>` : ""}
-</section>
-<aside class="side">
-  <section class="card">
-    <h2>Sign-up message</h2>
-    <p class="muted small">${t.signup_message_id ? `Posted in #${h(channels.find(c => c.id === t.signup_channel_id)?.name ?? "deleted channel")}. Posting again replaces it.` : "Not posted yet."}</p>
-    <form method="post" action="${base(guild, t)}/signup" class="stack">${channelSelect("channel_id", channels, t.signup_channel_id)}<button>Post sign-up message</button></form>
-  </section>
-  <section class="card">
-    <h2>Results channel</h2>
-    <p class="muted small">Public standings are posted here.</p>
-    <form method="post" action="${base(guild, t)}/results-channel" class="stack">${channelSelect("channel_id", channels, t.results_channel_id)}<button>Save</button></form>
-  </section>
-  ${captainRoleCard(guild, t, roles)}
-  <section class="card"><h2>Settings</h2>${settingsForm(guild, t)}</section>
-</aside></div>`,
-    });
-}
-
-// ---------- draw / stages ----------
+// ---------- tournament: groups & results ----------
 
 function planTable(plan) {
     return `<table><thead><tr><th>Stage</th><th>Groups</th><th>Qualify per group</th><th>Wildcards</th><th>Games</th></tr></thead><tbody>${plan.map(s => `<tr>
@@ -279,29 +363,27 @@ function planTable(plan) {
 </tr>`).join("")}</tbody></table>`;
 }
 
-export function drawPage({ user, guild, flash, t, preview, stages, teamNames }) {
+export function drawPage({ ctx, t, preview, stages, teamNames }) {
+    const url = base(ctx.guild, t);
     const drawn = stages.length > 0;
     const button = preview.blocker
         ? `<p class="flash err">${h(preview.blocker)}</p>`
-        : `<form method="post" action="${base(guild, t)}/draw" data-confirm="${drawn ? "Redraw every group? The current draw is thrown away." : "Draw groups now? Settings lock and the tournament starts."}">
+        : `<form method="post" action="${url}/draw" data-confirm="${drawn ? "Redraw every group? The current draw is thrown away." : "Draw groups now? Settings lock and the tournament starts."}">
   <button class="primary">${drawn ? "Redraw groups" : "Draw groups"}</button></form>`;
     const stageList = stages.map(s => `<section class="card">
   <div class="row-between"><h2>${h(s.name)} ${badge(s.status, s.status)} ${badge(VISIBILITY_LABELS[s.results_visibility], s.results_visibility)}</h2>
-  ${s.groups.length ? `<a class="button" href="${base(guild, t)}/stages/${s.id}">Results</a>` : ""}</div>
+  ${s.groups.length ? `<a class="button" href="${url}/stages/${s.id}">Results</a>` : ""}</div>
   ${s.groups.length ? `<div class="groups">${s.groups.map(g => `<div class="group"><h4>Group ${g.group_number} <span class="muted">(${g.teamIds.length})</span></h4><ol>${g.teamIds.map(id => `<li>${h(teamNames.get(id) ?? id)}</li>`).join("")}</ol></div>`).join("")}</div>` : `<p class="muted">Filled when the previous stage finishes.</p>`}
 </section>`).join("");
-    return layout({
-        title: `${t.name} · Stages`, user, guild, flash,
-        crumbs: [[guild.name, base(guild)], [t.name, base(guild, t)], ["Stages"]],
-        body: `<h1>Stages · ${h(t.name)}</h1>
+    const body = `<h1>Groups &amp; results</h1>
 <section class="card">
   <h2>${drawn ? "Draw" : "Plan"} for ${preview.teamCount} accepted teams</h2>
   ${preview.plan.length ? planTable(drawn ? stages : preview.plan) : `<p class="muted">Not enough teams to plan stages.</p>`}
   <p class="muted small">Up to ${h(t.teams_per_group)} teams per group. The top teams of each group go through; leftover slots go to the best of the rest (wildcards). ${drawn ? "You can redraw until the first result is entered." : ""}</p>
   ${t.status === "completed" ? "" : button}
 </section>
-${stageList}`,
-    });
+${stageList}`;
+    return tournamentLayout({ ctx, t, active: "groups", title: "Groups & results", body });
 }
 
 function standingsTable(standings, games) {
@@ -311,32 +393,31 @@ function standingsTable(standings, games) {
   ${Array.from({ length: games }, (_, i) => { const g = row.byGame[i + 1]; return `<td class="muted">${g ? `#${g.placement} · ${g.kills}k` : "—"}</td>`; }).join("")}
   <td>${row.wins}</td><td>${row.placementPoints}</td><td>${row.kills}</td><td><b>${row.total}</b></td>
 </tr>`).join("");
-    return `<table class="compact">${head}${rows}</table>`;
+    return `<div class="scroll"><table class="compact">${head}${rows}</table></div>`;
 }
 
-export function stagePage({ user, guild, flash, t, stage }) {
-    const visibility = `<form method="post" action="${base(guild, t)}/stages/${stage.id}/visibility" class="inline-form">
+export function stagePage({ ctx, t, stage }) {
+    const url = base(ctx.guild, t);
+    const visibility = `<form method="post" action="${url}/stages/${stage.id}/visibility" class="inline-form">
   <select name="visibility">${Object.entries(VISIBILITY_LABELS).map(([v, label]) => `<option value="${v}"${v === stage.results_visibility ? " selected" : ""}>${h(label)}</option>`).join("")}</select>
   <button>Set visibility</button></form>`;
     const advance = stage.status === "active"
-        ? `<form method="post" action="${base(guild, t)}/stages/${stage.id}/advance" data-confirm="Finish ${h(stage.name)}? Qualifiers are drawn into the next stage and results here lock.">
+        ? `<form method="post" action="${url}/stages/${stage.id}/advance" data-confirm="Finish ${h(stage.name)}? Qualifiers are drawn into the next stage and results here lock.">
   <button class="primary">Finish stage &amp; advance</button></form>`
         : "";
     const groups = stage.groups.map(g => `<section class="card">
   <div class="row-between"><h2>${stage.group_count > 1 ? `Group ${g.group_number}` : h(stage.name)} <span class="muted small">${g.resultCount}/${g.teamIds.length * stage.games} results</span></h2>
-  ${stage.status === "active" ? `<a class="button" href="${base(guild, t)}/groups/${g.id}">Enter results</a>` : ""}</div>
+  ${stage.status === "active" ? `<a class="button" href="${url}/groups/${g.id}">Enter results</a>` : ""}</div>
   ${standingsTable(g.standings, stage.games)}
 </section>`).join("");
-    return layout({
-        title: `${t.name} · ${stage.name}`, user, guild, flash,
-        crumbs: [[guild.name, base(guild)], [t.name, base(guild, t)], ["Stages", `${base(guild, t)}/draw`], [stage.name]],
-        body: `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${visibility}${advance}</div></div>
-<p class="muted small">Visibility: <b>${h(VISIBILITY_LABELS[stage.results_visibility])}</b>. Public standings are posted to the results channel${t.results_channel_id ? "" : " (none set yet — pick one on the tournament page)"} and update when you save results. Top ${h(stage.advance_per_group || "—")} per group${stage.wildcards ? ` + ${h(stage.wildcards)} wildcards` : ""} advance.</p>
-${groups}`,
-    });
+    const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${visibility}${advance}</div></div>
+<p class="muted small">Visibility: <b>${h(VISIBILITY_LABELS[stage.results_visibility])}</b>. Public standings are posted to the results channel${t.results_channel_id ? "" : ` (none set yet: pick one in <a href="${url}/settings">Settings</a>)`} and update when you save results. Top ${h(stage.advance_per_group || "—")} per group${stage.wildcards ? ` + ${h(stage.wildcards)} wildcards` : ""} advance.</p>
+${groups}`;
+    return tournamentLayout({ ctx, t, active: "groups", title: stage.name, crumb: [["Groups & results", `${url}/draw`], [stage.name]], body });
 }
 
-export function groupPage({ user, guild, flash, t, detail }) {
+export function groupPage({ ctx, t, detail }) {
+    const url = base(ctx.guild, t);
     const { stage, group, results, standings, teams } = detail;
     const cell = (teamId, game) => results.find(r => r.team_id === teamId && r.game_number === game);
     const gameHeads = Array.from({ length: stage.games }, (_, i) => `<th colspan="2">Game ${i + 1}</th>`).join("");
@@ -351,13 +432,11 @@ export function groupPage({ user, guild, flash, t, detail }) {
   <td class="total" data-total></td>
 </tr>`).join("");
     const points = h(JSON.stringify({ placement: PLACEMENT_POINTS, kill: KILL_POINTS }));
-    return layout({
-        title: `${t.name} · Group ${group.group_number}`, user, guild, flash,
-        crumbs: [[guild.name, base(guild)], [t.name, base(guild, t)], [stage.name, `${base(guild, t)}/stages/${stage.id}`], [`Group ${group.group_number}`]],
-        body: `<h1>${h(stage.name)} · Group ${group.group_number}</h1>
+    const label = `Group ${group.group_number}`;
+    const body = `<h1>${h(stage.name)} · ${label}</h1>
 <section class="card">
   <p class="muted small">Enter each team's placement (1-${teams.length}) and kills per game. Leave a placement blank if the game hasn't been played. Totals update as you type; standings update when you save.</p>
-  <form method="post" action="${base(guild, t)}/groups/${group.id}/results">
+  <form method="post" action="${url}/groups/${group.id}/results">
     <div class="scroll"><table class="results" data-points="${points}">
       <thead><tr><th rowspan="2">Team</th>${gameHeads}<th rowspan="2">Total</th></tr><tr>${subHeads}</tr></thead>
       <tbody>${rows}</tbody>
@@ -365,51 +444,88 @@ export function groupPage({ user, guild, flash, t, detail }) {
     <button class="primary">Save results</button>
   </form>
 </section>
-<section class="card"><h2>Standings (saved)</h2>${standingsTable(standings, stage.games)}</section>`,
+<section class="card"><h2>Standings (saved)</h2>${standingsTable(standings, stage.games)}</section>`;
+    return tournamentLayout({
+        ctx, t, active: "groups", title: label,
+        crumb: [["Groups & results", `${url}/draw`], [stage.name, `${url}/stages/${stage.id}`], [label]],
+        body,
     });
 }
 
-// ---------- bans ----------
+// ---------- tournament: Discord messages ----------
 
-function blocksSection(guild, blocks, names) {
-    const rows = blocks.map(b => `<tr>
-  <td>${h(names.get(b.discord_id) ?? b.discord_id)}</td>
-  <td>${h(b.reason ?? "")}</td>
-  <td class="muted">${h(names.get(b.created_by) ?? b.created_by ?? "")} · ${fmtDate(b.created_at)}</td>
-  <td><form method="post" action="/g/${h(guild.id)}/blocks/${h(b.discord_id)}/delete"><button class="small">Unblock</button></form></td>
-</tr>`).join("");
-    return `<section class="card grow"><h2>Blocked from applying</h2>
-${blocks.length ? `<table><thead><tr><th>User</th><th>Reason</th><th>Added</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">Nobody is blocked.</p>`}
-<p class="muted small">Blocked users can't send applications or roster edits in any tournament here, but can still play on someone else's team. Block someone from a team card on the tournament page, or by ID here.</p>
-<form method="post" action="/g/${h(guild.id)}/blocks" class="inline-form">
-  <input name="discord_id" inputmode="numeric" maxlength="25" placeholder="Discord user ID" required>
-  <input name="reason" maxlength="500" placeholder="Reason (optional)">
-  <button class="danger">Block</button>
-</form></section>`;
+export function messagesPage({ ctx, t, channels }) {
+    const url = base(ctx.guild, t);
+    const postedIn = (channelId, messageId) => (messageId && channels.find(c => c.id === channelId)) || null;
+    const signupChannel = postedIn(t.signup_channel_id, t.signup_message_id);
+    const editor = kind => {
+        const { label, emoji } = MESSAGE_KINDS[kind];
+        const channelId = t[`${kind}_channel_id`];
+        const posted = postedIn(channelId, t[`${kind}_message_id`]);
+        return `<section class="card grow">
+  <div class="row-between"><h2>${emoji} ${h(label)}</h2><span class="muted small">${posted ? `Posted in #${h(posted.name)}` : "Not posted yet"}</span></div>
+  <form method="post" action="${url}/messages/${kind}" class="stack">
+    <textarea name="text" rows="16" maxlength="${MESSAGE_LIMIT}">${h(messageText(t, kind))}</textarea>
+    <label>Channel${channelSelect("channel_id", channels, channelId, { required: false })}</label>
+    <div class="actions">
+      <button name="action" value="save">Save</button>
+      <button name="action" value="post" class="primary">${posted ? "Save &amp; update post" : "Save &amp; post"}</button>
+      <button name="action" value="reset" class="danger" data-confirm-button="Replace the text with the preset? Your edits are lost.">Reset to preset</button>
+    </div>
+  </form>
+</section>`;
+    };
+    const body = `<h1>Discord messages</h1>
+<section class="card">
+  <div class="row-between"><h2>📝 Sign-up message</h2><span class="muted small">${signupChannel ? `Posted in #${h(signupChannel.name)}` : "Not posted yet"}</span></div>
+  <p class="muted small">The message with the Register team and My team buttons. It updates itself as teams sign up. Posting again replaces it.</p>
+  <form method="post" action="${url}/signup" class="inline-form">${channelSelect("channel_id", channels, t.signup_channel_id)}<button class="primary">${signupChannel ? "Post again" : "Post sign-up message"}</button></form>
+</section>
+<p class="muted small">Rules and information support Discord formatting: <code>**bold**</code>, <code>*italic*</code>, <code>__underline__</code>, <code># Heading</code>, <code>&gt; quote</code>, and lines starting with <code>•</code> or <code>-</code>. Up to ${MESSAGE_LIMIT} characters each. Saving updates a message that's already posted; posting to a different channel moves it.</p>
+<div class="split">${editor("rules")}${editor("info")}</div>`;
+    return tournamentLayout({ ctx, t, active: "messages", title: "Discord messages", body });
 }
 
-export function bansPage({ user, guild, flash, bans, blocks, names }) {
-    const rows = bans.map(b => `<tr>
-  <td>${b.game_id ? `<code>${h(b.game_id)}</code>` : "—"}</td>
-  <td>${b.discord_id ? h(names.get(b.discord_id) ?? b.discord_id) : "—"}</td>
-  <td>${h(b.reason ?? "")}</td>
-  <td class="muted">${h(names.get(b.created_by) ?? b.created_by ?? "")} · ${fmtDate(b.created_at)}</td>
-  <td><form method="post" action="/g/${h(guild.id)}/bans/${b.id}/delete" data-confirm="Lift this ban?"><button class="danger small">Lift</button></form></td>
-</tr>`).join("");
-    return layout({
-        title: "Ban list", user, guild, flash,
-        crumbs: [[guild.name, base(guild)], ["Ban list"]],
-        body: `<div class="split">
-<section class="card grow"><h2>Banned from tournaments</h2>
-${bans.length ? `<table><thead><tr><th>Player ID</th><th>Discord</th><th>Reason</th><th>Added</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">Nobody is banned.</p>`}
-<p class="muted small">Teams with a banned player or captain are denied automatically when they register or edit their roster.</p></section>
-<section class="card side"><h2>Add ban</h2>
-<form method="post" action="/g/${h(guild.id)}/bans" class="stack">
-  <label>PUBG player ID<input name="game_id" inputmode="numeric" maxlength="15"></label>
-  <label>Discord user ID<input name="discord_id" inputmode="numeric" maxlength="25"></label>
-  <label>Reason<input name="reason" maxlength="500"></label>
-  <button class="danger">Ban</button>
-</form><p class="muted small">Fill in either or both IDs.</p></section></div>
-${blocksSection(guild, blocks, names)}`,
-    });
+// ---------- tournament: settings ----------
+
+function settingsForm(guild, t) {
+    const locked = ["in_progress", "completed", "cancelled"].includes(t.status);
+    const playerLocked = !["draft", "registration"].includes(t.status);
+    const fields = Object.entries(SETTINGS).map(([key, spec]) => {
+        const disabled = key !== "name" && (locked || (spec.playerRule && playerLocked));
+        const attrs = spec.type === "int" ? `type="number" min="${spec.min}" max="${spec.max}"` : `maxlength="${spec.max}"`;
+        return `<label>${h(spec.label)}<input name="${key}" ${attrs} value="${h(t[key])}"${disabled ? " disabled" : ""}></label>`;
+    }).join("");
+    return `<form method="post" action="${base(guild, t)}/settings" class="grid-form">${fields}<div><button class="primary">Save settings</button></div></form>
+<p class="muted small">Games per stage is a placeholder (1 day = ${h(t.games_per_stage)} games). Player rules lock when registration closes; everything except the name locks when groups are drawn.</p>`;
+}
+
+function captainRoleCard(guild, t, roles) {
+    const current = roles.find(r => r.id === t.captain_role_id);
+    const options = roles.map(r => `<option value="${h(r.id)}"${r.id === t.captain_role_id ? " selected" : ""}${r.problem && r.id !== t.captain_role_id ? " disabled" : ""}>@${h(r.name)}${r.problem ? " (bot can't assign)" : ""}</option>`).join("");
+    return `<section class="card">
+    <h2>🎖️ Captain role</h2>
+    <p class="muted small">Given to each accepted team's captain and removed when the team leaves or the tournament ends. Only people the bot gave it to lose it.</p>
+    ${current?.problem ? `<p class="flash err">${h(current.problem)}</p>` : ""}
+    <form method="post" action="${base(guild, t)}/captain-role" class="stack">
+      <select name="role_id"><option value="">No captain role</option>${options}</select>
+      <button>Save</button>
+    </form>
+    <p class="muted small">Roles marked "bot can't assign" are above the bot's own role or need Manage Roles.</p>
+  </section>`;
+}
+
+export function settingsPage({ ctx, t, channels, roles }) {
+    const body = `<h1>Settings</h1>
+<div class="split">
+<section class="card grow"><h2>Tournament</h2>${settingsForm(ctx.guild, t)}</section>
+<aside class="side">
+  <section class="card">
+    <h2>📊 Results channel</h2>
+    <p class="muted small">Public standings are posted here.</p>
+    <form method="post" action="${base(ctx.guild, t)}/results-channel" class="stack">${channelSelect("channel_id", channels, t.results_channel_id)}<button>Save</button></form>
+  </section>
+  ${captainRoleCard(ctx.guild, t, roles)}
+</aside></div>`;
+    return tournamentLayout({ ctx, t, active: "settings", title: "Settings", body });
 }

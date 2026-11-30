@@ -3,9 +3,10 @@ import { ChannelType } from "discord.js";
 import * as views from "./views.js";
 import { TournamentError } from "../services/tournament/db.js";
 import {
-    createTournament, getTournamentLogChannel, listTournaments, requireTournament, setCaptainRole, setChannels, setStatus,
-    setTournamentLogChannel, teamCounts, updateSettings,
+    createTournament, getTournamentLogChannel, listTournaments, requireTournament, setCaptainRole, setChannels, setMessageText,
+    setStatus, setTournamentLogChannel, teamCounts, updateSettings,
 } from "../services/tournament/tournaments.js";
+import { MESSAGE_KINDS } from "../services/tournament/presets.js";
 import { roleProblem } from "../tournament/captainRoles.js";
 import {
     acceptTeam, deleteTeam, fillSlots, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, setChecks, setVip,
@@ -15,7 +16,9 @@ import { getGroupDetail, getStageStandings, saveGroupResults, setVisibility, VIS
 import {
     addBan, blockApplicant, listApplicationBlocks, listBans, removeBan, unblockApplicant,
 } from "../services/tournament/bans.js";
-import { PostError, postSignupMessage, refreshSignupMessage, republishAll } from "../tournament/discord.js";
+import {
+    PostError, postSignupMessage, postTournamentMessage, refreshSignupMessage, refreshTournamentMessage, republishAll,
+} from "../tournament/discord.js";
 import { sendTournamentLog } from "../tournament/log.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
@@ -25,10 +28,26 @@ import { sendTournamentLog } from "../tournament/log.js";
 const flash = req => ({ ok: String(req.query.ok ?? "").slice(0, 300), err: String(req.query.err ?? "").slice(0, 500) });
 const withMessage = (url, key, text) => `${url}${url.includes("?") ? "&" : "?"}${key}=${encodeURIComponent(text)}`;
 
+// Where to return after a form: the panel page it was sent from (keeping its tab),
+// else this router's page (+ backPath).
+function backUrl(req) {
+    try {
+        const ref = new URL(req.get("referer"));
+        if (ref.host === req.get("host") && ref.pathname.startsWith(req.baseUrl)) {
+            ref.searchParams.delete("ok");
+            ref.searchParams.delete("err");
+            return ref.pathname + (ref.search || "");
+        }
+    } catch {
+        // no or invalid referer
+    }
+    return req.baseUrl + (req.backPath ?? "");
+}
+
 // Wraps a POST handler: it returns { ok, redirect } and user mistakes come back as ?err=.
 function action(handler) {
     return async (req, res, next) => {
-        const back = req.baseUrl + (req.backPath ?? "");
+        const back = backUrl(req);
         try {
             const result = await handler(req, res);
             if (res.headersSent) return;
@@ -83,11 +102,14 @@ export function guildRouter(client) {
     // ---------- server home & bans ----------
 
     router.get("/", async (req, res) => {
-        const [tournaments, logChannelId] = await Promise.all([listTournaments(req.guild.id), getTournamentLogChannel(req.guild.id)]);
-        res.send(views.guildHomePage({ ...req.ctx, tournaments, logChannelId, channels: textChannels(req.guild) }));
+        res.send(views.guildHomePage({ ...req.ctx, tournaments: await listTournaments(req.guild.id) }));
     });
 
-    router.post("/settings/logs", action(async req => {
+    router.get("/settings", async (req, res) => {
+        res.send(views.guildSettingsPage({ ...req.ctx, logChannelId: await getTournamentLogChannel(req.guild.id), channels: textChannels(req.guild) }));
+    });
+
+    router.post("/settings/logs", (req, res, next) => { req.backPath = "/settings"; next(); }, action(async req => {
         const channelId = String(req.body.channel_id ?? "");
         if (channelId && !textChannels(req.guild).some(c => c.id === channelId)) throw new TournamentError("Pick a text channel in this server.");
         if (channelId) {
@@ -141,6 +163,11 @@ export function guildRouter(client) {
     router.use("/t/:tournamentId", async (req, res, next) => {
         try {
             req.t = await requireTournament(req.params.tournamentId, req.guild.id);
+            // Counts for the side menu badges (and the overview).
+            const [counts, requests] = await Promise.all([teamCounts(req.t.id), listRosterRequests(req.t.id)]);
+            req.counts = counts;
+            req.requests = requests;
+            req.ctx = { ...req.ctx, nav: { pending: counts.pending, requests: requests.length } };
             next();
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
@@ -148,20 +175,55 @@ export function guildRouter(client) {
         }
     }, tournament);
 
+    // ---------- pages ----------
+
     tournament.get("/", async (req, res) => {
-        const [counts, teams, requests, blocks] = await Promise.all([
-            teamCounts(req.t.id), listTeams(req.t.id), listRosterRequests(req.t.id), listApplicationBlocks(req.guild.id),
-        ]);
-        const blocked = new Set(blocks.map(b => b.discord_id));
-        const ids = [
-            ...teams.flatMap(team => [team.captain_discord_id, team.registered_by, ...team.players.map(p => p.discord_id)]),
-            ...requests.flatMap(r => [r.requested_by, r.roster.captainId, ...r.roster.players.map(p => p.discordId)]),
-        ];
-        const names = await memberNames(req.guild, ids);
-        res.send(views.tournamentPage({
-            ...req.ctx, t: req.t, counts, teams, requests, channels: textChannels(req.guild), roles: assignableRoles(req.guild), names, blocked,
+        res.send(views.overviewPage({
+            ctx: req.ctx, t: req.t, counts: req.counts, requestCount: req.requests.length, logChannelId: await getTournamentLogChannel(req.guild.id),
         }));
     });
+
+    tournament.get("/teams", async (req, res) => {
+        const [teams, blocks] = await Promise.all([listTeams(req.t.id), listApplicationBlocks(req.guild.id)]);
+        const tab = views.TEAM_TABS[req.query.tab] ? req.query.tab : (req.counts.pending ? "pending" : "accepted");
+        const names = await memberNames(req.guild, teams.flatMap(team => [team.captain_discord_id, team.registered_by, ...team.players.map(p => p.discord_id)]));
+        res.send(views.teamsPage({ ctx: req.ctx, t: req.t, teams, tab, names, blocked: new Set(blocks.map(b => b.discord_id)) }));
+    });
+
+    tournament.get("/requests", async (req, res) => {
+        const names = await memberNames(req.guild, req.requests.flatMap(r => [r.requested_by, r.roster.captainId, ...r.roster.players.map(p => p.discordId)]));
+        res.send(views.requestsPage({ ctx: req.ctx, t: req.t, requests: req.requests, names }));
+    });
+
+    tournament.get("/settings", (req, res) => {
+        res.send(views.settingsPage({ ctx: req.ctx, t: req.t, channels: textChannels(req.guild), roles: assignableRoles(req.guild) }));
+    });
+
+    tournament.get("/messages", (req, res) => {
+        res.send(views.messagesPage({ ctx: req.ctx, t: req.t, channels: textChannels(req.guild) }));
+    });
+
+    // ---------- rules & information embeds ----------
+
+    tournament.post("/messages/:kind", (req, res, next) => { req.backPath = "/messages"; next(); }, action(async req => {
+        const kind = req.params.kind;
+        const kindInfo = MESSAGE_KINDS[kind];
+        if (!kindInfo) throw new TournamentError("Unknown message.");
+        const text = req.body.action === "reset" ? kindInfo.preset(req.t) : req.body.text;
+        const t = await setMessageText(req.t, kind, text);
+
+        if (req.body.action === "post") {
+            const channelId = String(req.body.channel_id ?? "");
+            if (!textChannels(req.guild).some(c => c.id === channelId)) throw new TournamentError("Pick a channel to post in.");
+            await postTournamentMessage(client, t, kind, channelId);
+            log(req, `${kindInfo.emoji} ${kindInfo.label} for **${t.name}** posted in <#${channelId}>`);
+            return { ok: `${kindInfo.label} posted in #${req.guild.channels.cache.get(channelId)?.name ?? "channel"}.` };
+        }
+        const updated = await refreshTournamentMessage(client, t, kind);
+        if (updated) log(req, `${kindInfo.emoji} ${kindInfo.label} for **${t.name}** updated`);
+        const what = req.body.action === "reset" ? "Reset to the preset" : "Saved";
+        return { ok: updated ? `${what} and updated the posted message.` : `${what}. Use Save & post to put it in a channel.` };
+    }));
 
     tournament.post("/captain-role", action(async req => {
         const roleId = String(req.body.role_id ?? "");
@@ -263,7 +325,7 @@ export function guildRouter(client) {
     tournament.get("/draw", async (req, res) => {
         const [preview, stages, teams] = await Promise.all([previewDraw(req.t), getStructure(req.t.id), listTeams(req.t.id)]);
         const teamNames = new Map(teams.map(team => [team.id, `${team.name} [${team.tag}]`]));
-        res.send(views.drawPage({ ...req.ctx, t: req.t, preview, stages, teamNames }));
+        res.send(views.drawPage({ ctx: req.ctx, t: req.t, preview, stages, teamNames }));
     });
 
     tournament.post("/draw", (req, res, next) => { req.backPath = "/draw"; next(); }, action(async req => {
@@ -275,7 +337,7 @@ export function guildRouter(client) {
 
     tournament.get("/stages/:stageId", async (req, res, next) => {
         try {
-            res.send(views.stagePage({ ...req.ctx, t: req.t, stage: await getStageStandings(req.t, req.params.stageId) }));
+            res.send(views.stagePage({ ctx: req.ctx, t: req.t, stage: await getStageStandings(req.t, req.params.stageId) }));
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
             next(error);
@@ -300,7 +362,7 @@ export function guildRouter(client) {
 
     tournament.get("/groups/:groupId", async (req, res, next) => {
         try {
-            res.send(views.groupPage({ ...req.ctx, t: req.t, detail: await getGroupDetail(req.t, req.params.groupId) }));
+            res.send(views.groupPage({ ctx: req.ctx, t: req.t, detail: await getGroupDetail(req.t, req.params.groupId) }));
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
             next(error);
