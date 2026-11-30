@@ -1,0 +1,142 @@
+import { q, TournamentError } from "./db.js";
+
+// Tournament records and their lifecycle:
+//   draft -> registration (sign-ups + roster edits open) -> closed -> in_progress -> completed
+//   cancelled from anywhere. closed -> registration reopens sign-ups until groups are drawn.
+
+export const STATUS_LABELS = {
+    draft: "Draft",
+    registration: "Registration open",
+    closed: "Registration closed",
+    in_progress: "In progress",
+    completed: "Completed",
+    cancelled: "Cancelled",
+};
+
+// Settings an admin can change, with their limits. Player rules lock once
+// registration closes; the rest lock once groups are drawn.
+export const SETTINGS = {
+    name: { type: "text", max: 100, label: "Name" },
+    max_teams: { type: "int", min: 2, max: 512, label: "Max teams" },
+    min_teams: { type: "int", min: 2, max: 512, label: "Min teams to draw groups" },
+    teams_per_group: { type: "int", min: 2, max: 25, label: "Max teams per group" },
+    games_per_stage: { type: "int", min: 1, max: 20, label: "Games per stage" },
+    vip_tickets: { type: "int", min: 0, max: 512, label: "VIP tickets" },
+    min_players: { type: "int", min: 1, max: 10, label: "Min players", playerRule: true },
+    max_players: { type: "int", min: 1, max: 10, label: "Max players", playerRule: true },
+    min_tagged_players: { type: "int", min: 0, max: 10, label: "Players needing the tag", playerRule: true },
+};
+
+const DEFAULTS = { max_teams: 64, min_teams: 16, teams_per_group: 16, games_per_stage: 4, vip_tickets: 0, min_players: 4, max_players: 6, min_tagged_players: 3 };
+
+export function parseSettings(input, { partial = false } = {}) {
+    const out = {};
+    for (const [key, spec] of Object.entries(SETTINGS)) {
+        const raw = input[key];
+        if (raw === undefined || raw === null || raw === "") {
+            if (!partial && key === "name") throw new TournamentError("Name is required.");
+            continue;
+        }
+        if (spec.type === "text") {
+            const text = String(raw).trim();
+            if (!text || text.length > spec.max) throw new TournamentError(`${spec.label} must be 1-${spec.max} characters.`);
+            out[key] = text;
+        } else {
+            const n = Number(raw);
+            if (!Number.isInteger(n) || n < spec.min || n > spec.max) throw new TournamentError(`${spec.label} must be a whole number from ${spec.min} to ${spec.max}.`);
+            out[key] = n;
+        }
+    }
+    return out;
+}
+
+function checkConsistency(t) {
+    if (t.min_teams > t.max_teams) throw new TournamentError("Min teams can't be more than max teams.");
+    if (t.min_players > t.max_players) throw new TournamentError("Min players can't be more than max players.");
+    if (t.min_tagged_players > t.min_players) throw new TournamentError("Players needing the tag can't be more than min players.");
+}
+
+export async function createTournament(guildId, input, createdBy) {
+    const settings = { ...DEFAULTS, ...parseSettings(input) };
+    checkConsistency(settings);
+    const keys = Object.keys(settings);
+    const result = await q(null, `
+        INSERT INTO tournaments (guild_id, created_by, ${keys.join(", ")})
+        VALUES (?, ?, ${keys.map(() => "?").join(", ")})
+    `, [guildId, createdBy, ...keys.map(k => settings[k])]);
+    return getTournament(result.insertId, guildId);
+}
+
+// guildId is required so one server can never read or change another's tournament.
+export async function getTournament(id, guildId) {
+    const rows = await q(null, "SELECT * FROM tournaments WHERE id = ? AND guild_id = ?", [Number(id) || 0, guildId]);
+    return rows[0] ?? null;
+}
+
+export async function requireTournament(id, guildId) {
+    const t = await getTournament(id, guildId);
+    if (!t) throw new TournamentError("Tournament not found.");
+    return t;
+}
+
+export async function listTournaments(guildId, { activeOnly = false } = {}) {
+    return q(null, `
+        SELECT t.*,
+            (SELECT COUNT(*) FROM tournament_teams tt WHERE tt.tournament_id = t.id AND tt.status = 'accepted') AS accepted_count
+        FROM tournaments t
+        WHERE t.guild_id = ? ${activeOnly ? "AND t.status NOT IN ('completed', 'cancelled')" : ""}
+        ORDER BY t.id DESC
+    `, [guildId]);
+}
+
+export async function updateSettings(t, input) {
+    const changes = parseSettings(input, { partial: true });
+    const locked = ["in_progress", "completed", "cancelled"].includes(t.status);
+    for (const key of Object.keys(changes)) {
+        if (key === "name") continue;
+        if (locked) throw new TournamentError("Settings are locked once groups are drawn.");
+        if (SETTINGS[key].playerRule && t.status !== "draft" && t.status !== "registration") {
+            throw new TournamentError("Player rules are locked once registration closes.");
+        }
+    }
+    checkConsistency({ ...t, ...changes });
+    const keys = Object.keys(changes);
+    if (!keys.length) return t;
+    await q(null, `UPDATE tournaments SET ${keys.map(k => `${k} = ?`).join(", ")} WHERE id = ?`, [...keys.map(k => changes[k]), t.id]);
+    return { ...t, ...changes };
+}
+
+const TRANSITIONS = {
+    open: { from: ["draft", "closed"], to: "registration" },
+    close: { from: ["registration"], to: "closed" },
+    cancel: { from: ["draft", "registration", "closed", "in_progress"], to: "cancelled" },
+};
+
+export async function setStatus(t, action) {
+    const rule = TRANSITIONS[action];
+    if (!rule) throw new TournamentError("Unknown action.");
+    if (!rule.from.includes(t.status)) {
+        throw new TournamentError(`Can't ${action} a tournament that is "${STATUS_LABELS[t.status]}".`);
+    }
+    await q(null, "UPDATE tournaments SET status = ? WHERE id = ?", [rule.to, t.id]);
+    return { ...t, status: rule.to };
+}
+
+export async function setChannels(tournamentId, fields) {
+    const allowed = ["signup_channel_id", "signup_message_id", "results_channel_id"];
+    const keys = Object.keys(fields).filter(k => allowed.includes(k));
+    if (!keys.length) return;
+    await q(null, `UPDATE tournaments SET ${keys.map(k => `${k} = ?`).join(", ")} WHERE id = ?`, [...keys.map(k => fields[k]), tournamentId]);
+}
+
+export async function teamCounts(tournamentId) {
+    const rows = await q(null, `
+        SELECT status, COUNT(*) AS n, SUM(vip) AS vip FROM tournament_teams WHERE tournament_id = ? GROUP BY status
+    `, [tournamentId]);
+    const counts = { pending: 0, accepted: 0, waitlisted: 0, denied: 0, withdrawn: 0, vipUsed: 0 };
+    for (const row of rows) {
+        counts[row.status] = Number(row.n);
+        if (row.status !== "denied" && row.status !== "withdrawn") counts.vipUsed += Number(row.vip || 0);
+    }
+    return counts;
+}

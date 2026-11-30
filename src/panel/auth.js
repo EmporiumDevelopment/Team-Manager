@@ -1,0 +1,158 @@
+import crypto from "crypto";
+import { q } from "../services/tournament/db.js";
+import { managedGuildsFor } from "../services/botManager.js";
+
+// Discord login for the web panel. Only members holding a server's bot manager role
+// (/botmanager role) get in, and only to the servers where they hold it.
+//
+// Sessions: a random token in an HttpOnly cookie; the database keeps only its SHA-256.
+// Access is re-checked against Discord every RECHECK_MS, so removing someone's role
+// locks them out within minutes (or at once: see revokeUserSessions).
+
+const SESSION_COOKIE = "tm_session";
+const STATE_COOKIE = "tm_oauth_state";
+const SESSION_TTL_HOURS = 12;
+const RECHECK_MS = 5 * 60 * 1000;
+const guildCache = new Map(); // token hash -> { guilds, checkedAt }
+
+const sha256 = text => crypto.createHash("sha256").update(text).digest("hex");
+
+export function parseCookies(header = "") {
+    const out = {};
+    for (const part of header.split(";")) {
+        const i = part.indexOf("=");
+        if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    }
+    return out;
+}
+
+function cookie(name, value, { maxAge, secure }) {
+    return [
+        `${name}=${encodeURIComponent(value)}`, "Path=/", "HttpOnly", "SameSite=Lax",
+        `Max-Age=${maxAge}`, secure ? "Secure" : null,
+    ].filter(Boolean).join("; ");
+}
+
+export function createAuth({ client, panelUrl, clientId, clientSecret }) {
+    const secure = panelUrl.startsWith("https://");
+    const redirectUri = `${panelUrl}/auth/callback`;
+    const origin = new URL(panelUrl).origin;
+
+    async function loginStart(req, res) {
+        const state = crypto.randomBytes(16).toString("hex");
+        res.setHeader("Set-Cookie", cookie(STATE_COOKIE, state, { maxAge: 600, secure }));
+        const params = new URLSearchParams({
+            client_id: clientId, redirect_uri: redirectUri, response_type: "code", scope: "identify", state, prompt: "none",
+        });
+        res.redirect(`https://discord.com/oauth2/authorize?${params}`);
+    }
+
+    // Returns { user } or { error }.
+    async function exchange(code) {
+        const tokenResponse = await fetch("https://discord.com/api/v10/oauth2/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+                grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: clientId, client_secret: clientSecret,
+            }),
+            signal: AbortSignal.timeout(10000),
+        });
+        if (!tokenResponse.ok) return { error: `Discord rejected the login (${tokenResponse.status}).` };
+        const { access_token: accessToken } = await tokenResponse.json();
+        const userResponse = await fetch("https://discord.com/api/v10/users/@me", {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(10000),
+        });
+        if (!userResponse.ok) return { error: "Couldn't read your Discord account." };
+        return { user: await userResponse.json() };
+    }
+
+    async function callback(req, res, renderMessage) {
+        const cookies = parseCookies(req.headers.cookie);
+        const { code, state, error } = req.query;
+        res.append("Set-Cookie", cookie(STATE_COOKIE, "", { maxAge: 0, secure }));
+        if (error) return renderMessage(res, 400, "Login cancelled", "You cancelled the Discord login.");
+        if (!code || !state || state !== cookies[STATE_COOKIE]) {
+            return renderMessage(res, 400, "Login expired", "That login link expired. Please try again.");
+        }
+
+        const result = await exchange(String(code));
+        if (result.error) return renderMessage(res, 502, "Login failed", result.error);
+        const { user } = result;
+
+        const guilds = await managedGuildsFor(client, user.id);
+        if (!guilds.length) {
+            return renderMessage(res, 403, "No access", "Your Discord account doesn't have the bot manager role in any server. Ask a server admin to give you the role set with /botmanager role.");
+        }
+
+        const token = crypto.randomBytes(32).toString("hex");
+        const hash = sha256(token);
+        await q(null, `
+            INSERT INTO panel_sessions (token_hash, user_id, username, avatar, expires_at)
+            VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ${SESSION_TTL_HOURS} HOUR))
+        `, [hash, user.id, (user.global_name || user.username).slice(0, 100), user.avatar]);
+        guildCache.set(hash, { guilds, checkedAt: Date.now() });
+        res.append("Set-Cookie", cookie(SESSION_COOKIE, token, { maxAge: SESSION_TTL_HOURS * 3600, secure }));
+        res.redirect("/");
+    }
+
+    async function logout(req, res) {
+        const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+        if (token) {
+            const hash = sha256(token);
+            guildCache.delete(hash);
+            await q(null, "DELETE FROM panel_sessions WHERE token_hash = ?", [hash]);
+        }
+        res.setHeader("Set-Cookie", cookie(SESSION_COOKIE, "", { maxAge: 0, secure }));
+        res.redirect("/login");
+    }
+
+    // Loads req.user and req.guilds, or sends the visitor to the login page.
+    async function requireLogin(req, res, next) {
+        try {
+            const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+            if (!token) return res.redirect("/login");
+            const hash = sha256(token);
+            const [session] = await q(null, "SELECT * FROM panel_sessions WHERE token_hash = ? AND expires_at > NOW()", [hash]);
+            if (!session) return res.redirect("/login");
+
+            let cached = guildCache.get(hash);
+            if (!cached || Date.now() - cached.checkedAt > RECHECK_MS) {
+                const guilds = await managedGuildsFor(client, session.user_id);
+                if (!guilds.length) {
+                    await q(null, "DELETE FROM panel_sessions WHERE token_hash = ?", [hash]);
+                    guildCache.delete(hash);
+                    return res.redirect("/login?removed=1");
+                }
+                cached = { guilds, checkedAt: Date.now() };
+                guildCache.set(hash, cached);
+            }
+            req.user = { id: session.user_id, name: session.username, avatar: session.avatar };
+            req.guilds = cached.guilds;
+            next();
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    // Forms only count if they were posted from the panel itself (blocks cross-site forms).
+    function sameOrigin(req, res, next) {
+        if (req.method !== "POST") return next();
+        const source = req.headers.origin || req.headers.referer || "";
+        if (source === origin || source.startsWith(`${origin}/`)) return next();
+        res.status(403).send("Cross-site request blocked.");
+    }
+
+    return { loginStart, callback, logout, requireLogin, sameOrigin };
+}
+
+// Ends every panel session of a user (e.g. when their manager role is removed).
+export async function revokeUserSessions(userId) {
+    const rows = await q(null, "SELECT token_hash FROM panel_sessions WHERE user_id = ?", [userId]);
+    for (const row of rows) guildCache.delete(row.token_hash);
+    await q(null, "DELETE FROM panel_sessions WHERE user_id = ?", [userId]);
+}
+
+export async function purgeExpiredSessions() {
+    await q(null, "DELETE FROM panel_sessions WHERE expires_at < NOW()");
+}

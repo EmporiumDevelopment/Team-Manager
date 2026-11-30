@@ -1,0 +1,155 @@
+// Tables for the tournament system, the bot manager role and web panel sessions.
+// Called from initializeDatabase() in database.js. Everything here is additive
+// (CREATE TABLE IF NOT EXISTS), so it's safe to run on every start.
+
+const TABLES = [
+    // Who may log in to the web panel / manage tournaments: one role per server.
+    `CREATE TABLE IF NOT EXISTS bot_manager_settings (
+        guild_id VARCHAR(30) PRIMARY KEY,
+        role_id VARCHAR(30) DEFAULT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // Web panel logins. Only a SHA-256 of the session token is stored.
+    `CREATE TABLE IF NOT EXISTS panel_sessions (
+        token_hash CHAR(64) PRIMARY KEY,
+        user_id VARCHAR(30) NOT NULL,
+        username VARCHAR(100) DEFAULT NULL,
+        avatar VARCHAR(100) DEFAULT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        checked_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        expires_at DATETIME NOT NULL,
+        INDEX idx_panel_sessions_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // status: draft -> registration -> closed -> in_progress -> completed (or cancelled)
+    `CREATE TABLE IF NOT EXISTS tournaments (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        guild_id VARCHAR(30) NOT NULL,
+        name VARCHAR(100) NOT NULL,
+        status ENUM('draft', 'registration', 'closed', 'in_progress', 'completed', 'cancelled') NOT NULL DEFAULT 'draft',
+        max_teams INT NOT NULL DEFAULT 64,
+        min_teams INT NOT NULL DEFAULT 16,
+        teams_per_group INT NOT NULL DEFAULT 16,
+        games_per_stage INT NOT NULL DEFAULT 4,
+        min_players INT NOT NULL DEFAULT 4,
+        max_players INT NOT NULL DEFAULT 6,
+        min_tagged_players INT NOT NULL DEFAULT 3,
+        vip_tickets INT NOT NULL DEFAULT 0,
+        signup_channel_id VARCHAR(30) DEFAULT NULL,
+        signup_message_id VARCHAR(30) DEFAULT NULL,
+        results_channel_id VARCHAR(30) DEFAULT NULL,
+        created_by VARCHAR(30) DEFAULT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_tournaments_guild (guild_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // status: pending (passed automatic checks, waiting for an admin to verify level /
+    // emulator / in-game ban), accepted, waitlisted, denied, withdrawn.
+    `CREATE TABLE IF NOT EXISTS tournament_teams (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        name VARCHAR(50) NOT NULL,
+        tag VARCHAR(12) NOT NULL,
+        logo_url VARCHAR(500) DEFAULT NULL,
+        captain_discord_id VARCHAR(30) NOT NULL,
+        registered_by VARCHAR(30) NOT NULL,
+        status ENUM('pending', 'accepted', 'waitlisted', 'denied', 'withdrawn') NOT NULL DEFAULT 'pending',
+        status_reason VARCHAR(500) DEFAULT NULL,
+        vip BOOLEAN NOT NULL DEFAULT FALSE,
+        check_level BOOLEAN NOT NULL DEFAULT FALSE,
+        check_emulator BOOLEAN NOT NULL DEFAULT FALSE,
+        check_ingame_ban BOOLEAN NOT NULL DEFAULT FALSE,
+        registered_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        queued_at DATETIME DEFAULT NULL,
+        reviewed_by VARCHAR(30) DEFAULT NULL,
+        reviewed_at DATETIME DEFAULT NULL,
+        INDEX idx_teams_tournament (tournament_id, status),
+        INDEX idx_teams_captain (tournament_id, captain_discord_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // Players 1-4 are the starters, 5-6 the subs (slot order).
+    `CREATE TABLE IF NOT EXISTS tournament_players (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        team_id INT NOT NULL,
+        tournament_id INT NOT NULL,
+        slot TINYINT NOT NULL,
+        ign VARCHAR(50) NOT NULL,
+        game_id VARCHAR(20) NOT NULL,
+        discord_id VARCHAR(30) DEFAULT NULL,
+        INDEX idx_players_team (team_id),
+        INDEX idx_players_tournament (tournament_id, game_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // A captain's roster edit, applied only once an admin approves it.
+    // payload = JSON { name, tag, logoUrl, captainId, players: [{ ign, gameId, discordId }] }
+    `CREATE TABLE IF NOT EXISTS tournament_roster_requests (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        team_id INT NOT NULL,
+        tournament_id INT NOT NULL,
+        requested_by VARCHAR(30) NOT NULL,
+        payload TEXT NOT NULL,
+        status ENUM('pending', 'approved', 'denied', 'superseded') NOT NULL DEFAULT 'pending',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        reviewed_by VARCHAR(30) DEFAULT NULL,
+        reviewed_at DATETIME DEFAULT NULL,
+        INDEX idx_requests_tournament (tournament_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // Banned from this server's tournaments, by PUBG ID and/or Discord account.
+    `CREATE TABLE IF NOT EXISTS tournament_bans (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        guild_id VARCHAR(30) NOT NULL,
+        game_id VARCHAR(20) DEFAULT NULL,
+        discord_id VARCHAR(30) DEFAULT NULL,
+        reason VARCHAR(500) DEFAULT NULL,
+        created_by VARCHAR(30) DEFAULT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_bans_guild (guild_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // Stages are planned when groups are drawn: e.g. Group stage -> Semi-finals -> Finals.
+    // The top advance_per_group of each group go through, plus `wildcards` best of the rest.
+    `CREATE TABLE IF NOT EXISTS tournament_stages (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        stage_order INT NOT NULL,
+        name VARCHAR(50) NOT NULL,
+        group_count INT NOT NULL,
+        advance_per_group INT NOT NULL DEFAULT 0,
+        wildcards INT NOT NULL DEFAULT 0,
+        games INT NOT NULL DEFAULT 4,
+        status ENUM('pending', 'active', 'completed') NOT NULL DEFAULT 'pending',
+        results_visibility ENUM('private', 'pending', 'public') NOT NULL DEFAULT 'private',
+        UNIQUE KEY unique_stage (tournament_id, stage_order)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS tournament_groups (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        stage_id INT NOT NULL,
+        tournament_id INT NOT NULL,
+        group_number INT NOT NULL,
+        results_message_id VARCHAR(30) DEFAULT NULL,
+        UNIQUE KEY unique_group (stage_id, group_number)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS tournament_group_teams (
+        group_id INT NOT NULL,
+        team_id INT NOT NULL,
+        PRIMARY KEY (group_id, team_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS tournament_results (
+        group_id INT NOT NULL,
+        team_id INT NOT NULL,
+        game_number INT NOT NULL,
+        placement INT NOT NULL,
+        kills INT NOT NULL DEFAULT 0,
+        PRIMARY KEY (group_id, team_id, game_number)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+];
+
+export async function ensureTournamentSchema(db) {
+    for (const sql of TABLES) {
+        await db.execute(sql);
+    }
+}

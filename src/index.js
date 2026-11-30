@@ -14,6 +14,11 @@ import { isScheduleButton, handleScheduleButton } from './utils/schedule/schedul
 import { isProfileInteraction, handleProfileInteraction } from './utils/profileEditor.js';
 import { isAnnouncementInteraction, handleAnnouncementInteraction } from './utils/announcementComposer.js';
 import { safeReply } from './utils/interactionReply.js';
+import { isTournamentInteraction, handleTournamentInteraction } from './tournament/registration.js';
+import { attachTournamentDiscord } from './tournament/discord.js';
+import { startPanel } from './panel/server.js';
+import { revokeUserSessions } from './panel/auth.js';
+import { getManagerRoleId } from './services/botManager.js';
 
 dotenv.config({ path: './src/.env' });
 
@@ -43,6 +48,24 @@ client.once(Events.ClientReady, () => {
     scheduleScrims(client);
     startTikTokWatcher(client);
     announcePendingUpdate(client).catch(error => console.error("[updater] Update notice failed:", error));
+    attachTournamentDiscord(client);
+    try {
+        startPanel(client);
+    } catch (error) {
+        console.error("[panel] Failed to start:", error);
+    }
+});
+
+// Losing the bot manager role ends that person's web panel sessions straight away.
+client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
+    try {
+        const roleId = await getManagerRoleId(newMember.guild.id);
+        if (roleId && oldMember.roles.cache.has(roleId) && !newMember.roles.cache.has(roleId)) {
+            await revokeUserSessions(newMember.id);
+        }
+    } catch (error) {
+        console.error("Error checking bot manager role change:", error);
+    }
 });
 
 // Default settings rows for a newly joined guild. Each insert is independent so one
@@ -102,6 +125,29 @@ client.on(Events.InteractionCreate, async interaction => {
     // Handle slash commands
     if (interaction.isChatInputCommand()) {
         return commandHandler.handleInteraction(interaction);
+    }
+
+    // Slash command option suggestions (e.g. picking a tournament)
+    if (interaction.isAutocomplete()) {
+        const command = commandHandler.commands.get(interaction.commandName);
+        try {
+            if (command?.autocomplete) await command.autocomplete(interaction);
+        } catch (error) {
+            console.error(`Autocomplete failed for /${interaction.commandName}:`, error);
+            await interaction.respond([]).catch(() => {});
+        }
+        return;
+    }
+
+    // Tournament sign-up message and the captain's registration / roster wizard
+    if ((interaction.isMessageComponent() || interaction.isModalSubmit())
+        && isTournamentInteraction(interaction.customId)) {
+        try {
+            return await handleTournamentInteraction(interaction);
+        } catch (error) {
+            console.error("Error handling tournament interaction:", error);
+            return safeReply(interaction, "Something went wrong with the tournament sign-up. The error has been logged.");
+        }
     }
 
     // Handle availability button clicks (scrims + schedule events)

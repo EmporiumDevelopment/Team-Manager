@@ -1,0 +1,20 @@
+import { EventEmitter } from "events";
+
+// Services announce changes here; the Discord side (tournament/discord.js) listens and
+// DMs captains / refreshes the sign-up and standings messages. This keeps the services
+// free of Discord code, so the panel and slash commands trigger the same follow-ups.
+//
+//   "team"     { tournament, team, status, reason }   a team's status changed
+//   "request"  { tournament, team, approved }          a roster edit was reviewed
+//   "changed"  { tournament }                          counts/status changed: refresh sign-up message
+//   "results"  { tournament, stageId }                 results or visibility changed
+export const tournamentEvents = new EventEmitter();
+
+export function emit(name, payload) {
+    // Listener errors must never break the action that triggered them.
+    try {
+        tournamentEvents.emit(name, payload);
+    } catch (error) {
+        console.error(`[tournament] "${name}" listener failed:`, error);
+    }
+}

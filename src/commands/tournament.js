@@ -1,6 +1,11 @@
-import { AttachmentBuilder, EmbedBuilder, MessageFlags, SlashCommandBuilder } from "discord.js";
+import { AttachmentBuilder, ChannelType, EmbedBuilder, MessageFlags, SlashCommandBuilder } from "discord.js";
 import path from 'path';
 import { fileURLToPath } from "url";
+import { isBotManager } from "../services/botManager.js";
+import { createTournament, listTournaments, requireTournament, setStatus, STATUS_LABELS } from "../services/tournament/tournaments.js";
+import { TournamentError } from "../services/tournament/db.js";
+import { PostError, postSignupMessage, refreshSignupMessage } from "../tournament/discord.js";
+import { sendLogEmbed } from "../utils/logger.js";
 
 export default {
     data: new SlashCommandBuilder()
@@ -11,7 +16,30 @@ export default {
             subcommand
                 .setName("information")
                 .setDescription("Send the information Embed.")
-        ),
+        )
+        .addSubcommand(sub => sub
+            .setName("create")
+            .setDescription("Create a tournament (more settings on the web panel)")
+            .addStringOption(o => o.setName("name").setDescription("Tournament name").setRequired(true).setMaxLength(100))
+            .addIntegerOption(o => o.setName("max_teams").setDescription("Slots before teams go on the waitlist (default 64)").setMinValue(2).setMaxValue(512))
+            .addIntegerOption(o => o.setName("min_teams").setDescription("Teams needed to draw groups (default 16)").setMinValue(2).setMaxValue(512))
+            .addIntegerOption(o => o.setName("vip_tickets").setDescription("VIP tickets available (default 0)").setMinValue(0).setMaxValue(512)))
+        .addSubcommand(sub => sub
+            .setName("post")
+            .setDescription("Post the sign-up message with the Register button")
+            .addIntegerOption(o => o.setName("tournament").setDescription("Tournament").setRequired(true).setAutocomplete(true))
+            .addChannelOption(o => o.setName("channel").setDescription("Where to post it (default: this channel)").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)))
+        .addSubcommand(sub => sub
+            .setName("open")
+            .setDescription("Open registration: teams can sign up and edit rosters")
+            .addIntegerOption(o => o.setName("tournament").setDescription("Tournament").setRequired(true).setAutocomplete(true)))
+        .addSubcommand(sub => sub
+            .setName("close")
+            .setDescription("Close registration: no new teams or roster edits")
+            .addIntegerOption(o => o.setName("tournament").setDescription("Tournament").setRequired(true).setAutocomplete(true)))
+        .addSubcommand(sub => sub
+            .setName("list")
+            .setDescription("List this server's tournaments")),
 
         async execute(interaction) {
 
@@ -20,17 +48,76 @@ export default {
                 return interaction.reply({ content: "This command can only be used in a server!", flags: MessageFlags.Ephemeral });
             }
 
-            // Check if the user has the required permissions
-            if (!interaction.member.permissions.has("ManageGuild")) {
-                return interaction.reply({ content: "You need **Manage Server** permission to use this command!", flags: MessageFlags.Ephemeral });
+            // Bot managers and anyone with Manage Server can run tournament commands.
+            if (!interaction.member.permissions.has("ManageGuild") && !(await isBotManager(interaction.member))) {
+                return interaction.reply({ content: "You need the bot manager role or **Manage Server** permission to use this command!", flags: MessageFlags.Ephemeral });
             }
 
             const subcommand = interaction.options.getSubcommand();
 
             // handle subcommands
             if(subcommand === "information") {
-                await this.sendInformation(interaction);
+                return this.sendInformation(interaction);
             }
+
+            try {
+                if (subcommand === "create") return await this.create(interaction);
+                if (subcommand === "list") return await this.list(interaction);
+
+                const t = await requireTournament(interaction.options.getInteger("tournament"), interaction.guild.id);
+                if (subcommand === "post") return await this.post(interaction, t);
+                if (subcommand === "open" || subcommand === "close") {
+                    const updated = await setStatus(t, subcommand);
+                    await refreshSignupMessage(interaction.client, t.id, t.guild_id).catch(() => {});
+                    sendLogEmbed(t.guild_id, `🏆 Registration for **${t.name}** ${subcommand === "open" ? "opened" : "closed"} by <@${interaction.user.id}>.`);
+                    return interaction.reply({ content: `**${t.name}** is now: ${STATUS_LABELS[updated.status]}.`, flags: MessageFlags.Ephemeral });
+                }
+            } catch (error) {
+                if (error instanceof TournamentError || error instanceof PostError) {
+                    return interaction.reply({ content: `⚠️ ${error.message}`, flags: MessageFlags.Ephemeral });
+                }
+                throw error;
+            }
+        },
+
+        async autocomplete(interaction) {
+            if (!interaction.guild) return interaction.respond([]);
+            const typed = String(interaction.options.getFocused() ?? "").toLowerCase();
+            const tournaments = await listTournaments(interaction.guild.id, { activeOnly: true });
+            return interaction.respond(tournaments
+                .filter(t => t.name.toLowerCase().includes(typed))
+                .slice(0, 25)
+                .map(t => ({ name: `${t.name} (${STATUS_LABELS[t.status]})`.slice(0, 100), value: t.id })));
+        },
+
+        async create(interaction) {
+            const t = await createTournament(interaction.guild.id, {
+                name: interaction.options.getString("name"),
+                max_teams: interaction.options.getInteger("max_teams") ?? undefined,
+                min_teams: interaction.options.getInteger("min_teams") ?? undefined,
+                vip_tickets: interaction.options.getInteger("vip_tickets") ?? undefined,
+            }, interaction.user.id);
+            sendLogEmbed(t.guild_id, `🏆 Tournament **${t.name}** created by <@${interaction.user.id}>.`);
+            const panel = process.env.PANEL_URL ? `\nManage it on the panel: ${process.env.PANEL_URL}/g/${t.guild_id}/t/${t.id}` : "";
+            return interaction.reply({
+                content: `✅ Created **${t.name}** (draft). Next: \`/tournament post\` to put up the sign-up message, then \`/tournament open\` to start registration.${panel}`,
+                flags: MessageFlags.Ephemeral,
+            });
+        },
+
+        async list(interaction) {
+            const tournaments = await listTournaments(interaction.guild.id);
+            if (!tournaments.length) return interaction.reply({ content: "No tournaments yet. Create one with `/tournament create`.", flags: MessageFlags.Ephemeral });
+            const lines = tournaments.slice(0, 20).map(t => `**${t.name}** · ${STATUS_LABELS[t.status]} · ${t.accepted_count}/${t.max_teams} teams`);
+            return interaction.reply({ content: lines.join("\n"), flags: MessageFlags.Ephemeral });
+        },
+
+        async post(interaction, t) {
+            const channel = interaction.options.getChannel("channel") ?? interaction.channel;
+            await postSignupMessage(interaction.client, t, channel.id);
+            sendLogEmbed(t.guild_id, `🏆 Sign-up message for **${t.name}** posted in <#${channel.id}> by <@${interaction.user.id}>.`);
+            const hint = t.status === "draft" ? " Registration isn't open yet: use `/tournament open` when you're ready." : "";
+            return interaction.reply({ content: `✅ Sign-up message posted in <#${channel.id}>.${hint}`, flags: MessageFlags.Ephemeral });
         },
 
         async sendInformation(interaction) {

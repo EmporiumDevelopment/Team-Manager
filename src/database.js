@@ -1,5 +1,6 @@
 import mysql from "mysql2/promise";
 import dotenv from "dotenv";
+import { ensureTournamentSchema } from "./services/tournament/schema.js";
 
 dotenv.config({ path: "./src/.env" });
 
@@ -437,6 +438,9 @@ async function initializeDatabase() {
                 INDEX idx_event_history_user (guild_id, user_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         `);
+
+        // Tournament system, bot manager role and web panel sessions.
+        await ensureTournamentSchema(db);
 
         // Backfill: every current roster player gets a profile (no-op once done).
         await db.execute(`
