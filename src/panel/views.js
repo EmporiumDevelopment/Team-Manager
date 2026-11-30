@@ -4,6 +4,10 @@ import { VISIBILITY_LABELS } from "../services/tournament/results.js";
 import { PLACEMENT_POINTS, KILL_POINTS } from "../services/tournament/scoring.js";
 import { ignHasTag } from "../services/tournament/rules.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT } from "../services/tournament/presets.js";
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 
 // Server-rendered pages for the web panel. Every value from the database or Discord
 // goes through h() before it reaches the HTML.
@@ -11,6 +15,19 @@ import { MESSAGE_KINDS, MESSAGE_LIMIT } from "../services/tournament/presets.js"
 // Pages inside a server show a side menu: the server menu (Tournaments, Ban list,
 // Settings), and inside a tournament the tournament menu (Overview, Registrations,
 // Roster changes, Groups & results, Discord messages, Settings).
+
+// Stylesheet / script URLs carry a hash of their contents, so after an update browsers
+// and Cloudflare fetch the new files instead of serving cached old ones.
+const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
+const assetUrl = file => {
+    try {
+        const hash = crypto.createHash("sha1").update(fs.readFileSync(path.join(PUBLIC_DIR, file))).digest("hex").slice(0, 10);
+        return `/static/${file}?v=${hash}`;
+    } catch {
+        return `/static/${file}`;
+    }
+};
+const ASSETS = { css: assetUrl("panel.css"), js: assetUrl("panel.js") };
 
 export const h = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[c]);
 
@@ -30,8 +47,8 @@ function layout({ title, user, guild, crumbs = [], flash = {}, body, nav }) {
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${h(title)} · Team Manager</title>
-<link rel="stylesheet" href="/static/panel.css">
-<script src="/static/panel.js" defer></script>
+<link rel="stylesheet" href="${ASSETS.css}">
+<script src="${ASSETS.js}" defer></script>
 </head><body>
 <header class="top">
   <div class="brand">🏆 Team Manager${guild ? ` <span class="muted">· ${h(guild.name)}</span>` : ""}</div>
