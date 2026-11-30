@@ -49,7 +49,7 @@ export async function postSheets(client, t, groupId, which, target, postedBy) {
         : which === "overall" ? [["overall"]] : [["game", Number(String(which).split(":")[1])]];
     if (!jobs.length) throw new TournamentError("There are no results to put on a sheet yet.");
 
-    const channelId = target === "group" ? group.announce_channel_id : t.results_channel_id;
+    const channelId = target === "group" ? (group.results_channel_id || group.announce_channel_id) : t.results_channel_id;
     if (!channelId) {
         throw new TournamentError(target === "group" ? "This group has no announcements channel." : "Set a results channel in the tournament's Settings first.");
     }

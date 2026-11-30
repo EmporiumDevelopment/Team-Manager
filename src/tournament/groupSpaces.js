@@ -1,20 +1,28 @@
 import { ChannelType, PermissionFlagsBits as P } from "discord.js";
 import { getTournament } from "../services/tournament/tournaments.js";
 import { listTeams } from "../services/tournament/teams.js";
-import { getStructure, setGroupSpace, setStageCategory } from "../services/tournament/draw.js";
+import { getStructure, groupChannelIds, setGroupSpace, setStageCategory } from "../services/tournament/draw.js";
 import { getManagerRoleId } from "../services/botManager.js";
 import { groupColour, groupLabel, groupShortName, groupSlug } from "../services/tournament/groupNames.js";
 import { sendTournamentLog } from "./log.js";
 
 // Each group of a running stage gets its own Discord space, created by the bot:
-//   a role "Red · <tournament>" given to the captains in that group,
-//   #red-announcements (captains read, staff and the bot post) and #red-chat,
+//   a role "Red · <tournament>" given to the captains in that group, and channels
+//   📢│red-announcements, 📊│red-results, 🔒│red-room-id (captains read only) and
+//   💬│red-chat, with "-----" divider channels between groups (staff only),
 // under a category per stage. Only the group's role, the bot manager role and the
 // bot can see them. They're removed when the stage finishes, on a redraw, and when
 // the tournament completes or is cancelled. Admins can rebuild / delete / re-sync
 // from the panel.
 
 const SINGLE_GROUP_COLOUR = 0xB98AFF;
+const DIVIDER = "-----------------";
+const CHANNELS = {
+    announce: { emoji: "📢", suffix: "announcements", readOnly: true, topic: "game times and check-in." },
+    results: { emoji: "📊", suffix: "results", readOnly: true, topic: "results sheets." },
+    room: { emoji: "🔒", suffix: "room-id", readOnly: true, topic: "room ID and password for each game." },
+    chat: { emoji: "💬", suffix: "chat", readOnly: false, topic: "chat between the captains in this group." },
+};
 
 export function spaceProblem(guild) {
     const me = guild?.members.me;
@@ -74,6 +82,12 @@ export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
         created++;
     }
 
+    const ordered = [];
+    const existing = id => (id ? guild.channels.cache.get(id) : null);
+    const divider = async id => existing(id) ?? (created++, await guild.channels.create({
+        name: DIVIDER, type: ChannelType.GuildText, parent: category.id,
+        permissionOverwrites: overwrites(guild, null, managerRoleId, { readOnly: true }), reason,
+    }));
     for (const group of stage.groups) {
         let role = group.role_id ? guild.roles.cache.get(group.role_id) : null;
         if (!role) {
@@ -86,27 +100,36 @@ export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
             created++;
         }
         const slug = groupSlug(stage, group);
-        let announce = group.announce_channel_id ? guild.channels.cache.get(group.announce_channel_id) : null;
-        if (!announce) {
-            announce = await guild.channels.create({
-                name: `${slug}-announcements`, type: ChannelType.GuildText, parent: category.id,
-                topic: `${groupLabel(stage, group)} · ${t.name}: game times, check-in and room details.`,
-                permissionOverwrites: overwrites(guild, role.id, managerRoleId, { readOnly: true }),
+        const channel = async (id, kind) => {
+            const found = existing(id);
+            if (found) return found;
+            created++;
+            const spec = CHANNELS[kind];
+            return guild.channels.create({
+                name: `${spec.emoji}│${slug}-${spec.suffix}`, type: ChannelType.GuildText, parent: category.id,
+                topic: `${groupLabel(stage, group)} · ${t.name}: ${spec.topic}`,
+                permissionOverwrites: overwrites(guild, role.id, managerRoleId, { readOnly: spec.readOnly }),
                 reason,
             });
-            created++;
-        }
-        let chat = group.chat_channel_id ? guild.channels.cache.get(group.chat_channel_id) : null;
-        if (!chat) {
-            chat = await guild.channels.create({
-                name: `${slug}-chat`, type: ChannelType.GuildText, parent: category.id,
-                topic: `${groupLabel(stage, group)} · ${t.name}: chat between the captains in this group.`,
-                permissionOverwrites: overwrites(guild, role.id, managerRoleId, { readOnly: false }),
-                reason,
-            });
-            created++;
-        }
-        await setGroupSpace(group.id, { roleId: role.id, announceChannelId: announce.id, chatChannelId: chat.id });
+        };
+        const dividerChannel = await divider(group.divider_channel_id);
+        const announce = await channel(group.announce_channel_id, "announce");
+        const results = await channel(group.results_channel_id, "results");
+        const room = await channel(group.room_channel_id, "room");
+        const chat = await channel(group.chat_channel_id, "chat");
+        ordered.push(dividerChannel, announce, results, room, chat);
+        await setGroupSpace(group.id, {
+            roleId: role.id, announceChannelId: announce.id, resultsChannelId: results.id, roomChannelId: room.id, chatChannelId: chat.id, dividerChannelId: dividerChannel.id,
+        });
+    }
+    const endDivider = await divider(stage.end_divider_id);
+    ordered.push(endDivider);
+    await setStageCategory(stage.id, category.id, endDivider.id);
+    // Keep the layout in order (also puts back anything moved by hand).
+    try {
+        await guild.channels.setPositions(ordered.map((c, i) => ({ channel: c.id, position: i, parent: category.id })));
+    } catch (error) {
+        console.error("[tournament] Couldn't order group channels:", error.message); // order is cosmetic: carry on
     }
 
     const synced = await syncStageRoles(client, t.id, t.guild_id, stage.id);
@@ -175,7 +198,7 @@ export async function deleteStageSpaces(client, tournamentId, guildId, stageId) 
     if (!stage) return "Stage not found.";
     const spaces = {
         roleIds: stage.groups.map(g => g.role_id).filter(Boolean),
-        channelIds: stage.groups.flatMap(g => [g.announce_channel_id, g.chat_channel_id]).filter(Boolean),
+        channelIds: [...stage.groups.flatMap(groupChannelIds), stage.end_divider_id].filter(Boolean),
         categoryIds: [stage.category_id].filter(Boolean),
     };
     const deleted = await deleteSpaces(client, t.guild_id, spaces);
@@ -189,7 +212,7 @@ export async function deleteAllSpaces(client, tournamentId, guildId) {
     const { t } = await context(client, tournamentId, guildId);
     if (!t) return;
     for (const stage of await getStructure(t.id)) {
-        if (stage.category_id || stage.groups.some(g => g.role_id || g.announce_channel_id || g.chat_channel_id)) {
+        if (stage.category_id || stage.groups.some(g => g.role_id || groupChannelIds(g).length)) {
             await deleteStageSpaces(client, t.id, t.guild_id, stage.id);
         }
     }

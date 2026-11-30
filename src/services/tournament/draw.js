@@ -50,11 +50,11 @@ async function clearStructure(conn, tournamentId) {
 // Discord roles / channels recorded for a tournament's stages, so they can be removed
 // after the rows that point at them are gone (a redraw deletes the rows).
 async function recordedSpaces(conn, tournamentId) {
-    const groups = await q(conn, "SELECT role_id, announce_channel_id, chat_channel_id FROM tournament_groups WHERE tournament_id = ?", [tournamentId]);
-    const stages = await q(conn, "SELECT category_id FROM tournament_stages WHERE tournament_id = ?", [tournamentId]);
+    const groups = await q(conn, "SELECT * FROM tournament_groups WHERE tournament_id = ?", [tournamentId]);
+    const stages = await q(conn, "SELECT category_id, end_divider_id FROM tournament_stages WHERE tournament_id = ?", [tournamentId]);
     return {
         roleIds: groups.map(g => g.role_id).filter(Boolean),
-        channelIds: groups.flatMap(g => [g.announce_channel_id, g.chat_channel_id]).filter(Boolean),
+        channelIds: [...groups.flatMap(groupChannelIds), ...stages.map(s => s.end_divider_id)].filter(Boolean),
         categoryIds: stages.map(s => s.category_id).filter(Boolean),
     };
 }
@@ -89,13 +89,20 @@ export async function drawGroups(tournament) {
 }
 
 // Saves the Discord role / channels the bot created for a group (null clears).
-export async function setGroupSpace(groupId, { roleId, announceChannelId, chatChannelId }) {
-    await q(null, "UPDATE tournament_groups SET role_id = ?, announce_channel_id = ?, chat_channel_id = ? WHERE id = ?",
-        [roleId ?? null, announceChannelId ?? null, chatChannelId ?? null, groupId]);
+export async function setGroupSpace(groupId, { roleId, announceChannelId, resultsChannelId, roomChannelId, chatChannelId, dividerChannelId }) {
+    await q(null, `
+        UPDATE tournament_groups SET role_id = ?, announce_channel_id = ?, results_channel_id = ?, room_channel_id = ?, chat_channel_id = ?, divider_channel_id = ?
+        WHERE id = ?
+    `, [roleId ?? null, announceChannelId ?? null, resultsChannelId ?? null, roomChannelId ?? null, chatChannelId ?? null, dividerChannelId ?? null, groupId]);
 }
 
-export async function setStageCategory(stageId, categoryId) {
-    await q(null, "UPDATE tournament_stages SET category_id = ? WHERE id = ?", [categoryId ?? null, stageId]);
+// Every channel the bot made for a group (its divider first).
+export function groupChannelIds(g) {
+    return [g.divider_channel_id, g.announce_channel_id, g.results_channel_id, g.room_channel_id, g.chat_channel_id].filter(Boolean);
+}
+
+export async function setStageCategory(stageId, categoryId, endDividerId = null) {
+    await q(null, "UPDATE tournament_stages SET category_id = ?, end_divider_id = ? WHERE id = ?", [categoryId ?? null, endDividerId ?? null, stageId]);
 }
 
 // The group a team is in for the tournament's active stage (with the stage), or null.

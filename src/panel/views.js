@@ -485,9 +485,8 @@ function spaceCard(ctx, t, stage) {
     const channel = id => (id ? ctx.guild.channels?.cache?.get(id) : null);
     const role = id => (id ? ctx.guild.roles?.cache?.get(id) : null);
     const rows = stage.groups.map(g => {
-        const r = role(g.role_id), a = channel(g.announce_channel_id), c = channel(g.chat_channel_id);
         const cell = (thing, prefix) => (thing ? `${prefix}${h(thing.name)}` : `<span class="muted">missing</span>`);
-        return `<tr><td>${groupDot(stage, g)}${h(groupLabel(stage, g))}</td><td>${cell(r, "@")}</td><td>${cell(a, "#")}</td><td>${cell(c, "#")}</td></tr>`;
+        return `<tr><td>${groupDot(stage, g)}${h(groupLabel(stage, g))}</td><td>${cell(role(g.role_id), "@")}</td>${[g.announce_channel_id, g.results_channel_id, g.room_channel_id, g.chat_channel_id].map(id => `<td>${cell(channel(id), "#")}</td>`).join("")}</tr>`;
     }).join("");
     const live = stage.status !== "completed";
     return `<section class="card">
@@ -497,8 +496,8 @@ function spaceCard(ctx, t, stage) {
     <form method="post" action="${url}"><input type="hidden" name="action" value="sync"><button>Re-sync captains</button></form>
     <form method="post" action="${url}" data-confirm="Delete this stage's group roles and channels? Chat history in them is lost."><input type="hidden" name="action" value="delete"><button class="danger">Delete</button></form>
   </div>` : ""}</div>
-  <p class="muted small">Each group gets a role for its captains plus an announcements channel (read-only for captains) and a chat channel. They're created when the groups are drawn and removed when the stage ends.</p>
-  <div class="scroll"><table class="compact"><thead><tr><th>Group</th><th>Role</th><th>Announcements</th><th>Chat</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <p class="muted small">Each group gets a role for its captains and four channels (announcements, results, room ID: read-only for captains; chat), separated by divider channels only staff see. They're created when the groups are drawn, kept in order, and removed when the stage ends.</p>
+  <div class="scroll"><table class="compact"><thead><tr><th>Group</th><th>Role</th><th>Announcements</th><th>Results</th><th>Room ID</th><th>Chat</th></tr></thead><tbody>${rows}</tbody></table></div>
 </section>`;
 }
 

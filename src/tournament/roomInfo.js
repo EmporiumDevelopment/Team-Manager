@@ -48,7 +48,8 @@ export async function postRoomInfo(client, t, stageId, data, postedBy) {
     if (note.length > 1000) throw new TournamentError("The note can be at most 1000 characters.");
     const map = MAPS.includes(data.map) ? data.map : null;
 
-    const channel = group.announce_channel_id ? await client.channels.fetch(group.announce_channel_id).catch(() => null) : null;
+    const channelId = group.room_channel_id || group.announce_channel_id;
+    const channel = channelId ? await client.channels.fetch(channelId).catch(() => null) : null;
     if (!channel) throw new TournamentError(`${groupLabel(stage, group)} has no announcements channel. Use Create / repair on the stage page first.`);
     await channel.send({
         content: group.role_id ? `<@&${group.role_id}>` : undefined,
