@@ -220,6 +220,9 @@ const COLUMNS = [
     ["tournament_stages", "checkin_replacement_minutes", "INT NOT NULL DEFAULT 30"],
     ["tournament_stages", "checkin_auto", "TINYINT NOT NULL DEFAULT 1"],
     ["tournament_groups", "checkin_message_id", "VARCHAR(30) DEFAULT NULL"],
+    // Test mode: real people register, the rest are generated bot teams.
+    ["tournaments", "test_mode", "TINYINT NOT NULL DEFAULT 0"],
+    ["tournament_teams", "is_bot", "TINYINT NOT NULL DEFAULT 0"],
 ];
 
 async function ensureColumn(db, table, column, definition) {

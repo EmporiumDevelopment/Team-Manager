@@ -7,6 +7,7 @@ import { getStructure } from "../services/tournament/draw.js";
 import { syncAllCaptainRoles, syncTeamCaptainRole } from "./captainRoles.js";
 import { buildStageSpaces, deleteAllSpaces, deleteSpaces, deleteStageSpaces, syncActiveStageRoles } from "./groupSpaces.js";
 import { groupLabel } from "../services/tournament/groupNames.js";
+import { isBotCaptain } from "../services/tournament/testMode.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
 // published standings. Reacts to service events (services/tournament/events.js), so
@@ -28,7 +29,7 @@ export function signupMessage(t, counts) {
     const help = open
         ? "Press **Register team** to register a team.\nPress **My team** to manage a team you've already registered."
         : "Registration is closed.\nPress **My team** to view your team.";
-    const embed = new EmbedBuilder().setColor(COLOUR).setTitle(t.name).setDescription(`${stats}\n\n${help}`);
+    const embed = new EmbedBuilder().setColor(COLOUR).setTitle(t.test_mode ? `🧪 TEST · ${t.name}` : t.name).setDescription(`${stats}\n\n${help}`);
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:register:${t.id}`).setLabel("Register team").setEmoji("📝")
             .setStyle(ButtonStyle.Success).setDisabled(!open),
@@ -133,6 +134,7 @@ const STATUS_DMS = {
 };
 
 export async function dmCaptain(client, team, text) {
+    if (team.is_bot || isBotCaptain(team.captain_discord_id)) return; // test-mode bot team
     const user = await client.users.fetch(team.captain_discord_id).catch(() => null);
     await user?.send(text).catch(() => {}); // DMs closed: nothing we can do
 }

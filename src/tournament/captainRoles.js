@@ -47,7 +47,7 @@ export async function syncTeamCaptainRole(client, tournamentId, guildId, teamId)
     if (!t) return;
     const team = await getTeam(t.id, teamId);
     const grant = await grantFor(t.id, teamId);
-    const shouldHave = Boolean(t.captain_role_id && team?.status === "accepted" && RUNNING.includes(t.status));
+    const shouldHave = Boolean(t.captain_role_id && team?.status === "accepted" && !team.is_bot && RUNNING.includes(t.status));
 
     if (grant && (!shouldHave || grant.discord_id !== team.captain_discord_id || grant.role_id !== t.captain_role_id)) {
         await removeGrant(client, t, grant, `Tournament "${t.name}": no longer captain of an accepted team`);

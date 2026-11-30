@@ -71,6 +71,7 @@ function checkConsistency(t) {
 export async function createTournament(guildId, input, createdBy) {
     const settings = { ...DEFAULTS, ...parseSettings(input) };
     checkConsistency(settings);
+    settings.test_mode = input.test_mode === true || input.test_mode === "1" ? 1 : 0;
     settings.rules_text = presetRules(settings);
     settings.info_text = presetInfo(settings);
     const keys = Object.keys(settings);

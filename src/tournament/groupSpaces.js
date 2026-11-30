@@ -133,7 +133,7 @@ export async function syncStageRoles(client, tournamentId, guildId, stageId) {
         if (!role) continue;
         const wanted = new Set(group.teamIds
             .map(id => teams.get(id))
-            .filter(team => team?.status === "accepted")
+            .filter(team => team?.status === "accepted" && !team.is_bot)
             .map(team => team.captain_discord_id));
         for (const member of role.members.values()) {
             if (wanted.has(member.id)) continue;

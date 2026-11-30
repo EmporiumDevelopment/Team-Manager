@@ -27,6 +27,7 @@ import {
     closeCheckIn, extendCheckIn, getCheckInState, openCheckIn, replaceTeam, setCheckedIn, setCheckInAuto,
 } from "../services/tournament/checkin.js";
 import { postCheckInMessages } from "../tournament/checkin.js";
+import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams } from "../services/tournament/testMode.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
 // req.guilds (servers where the user holds the bot manager role); guild routes refuse
@@ -68,7 +69,7 @@ function action(handler) {
 
 // Display names for Discord IDs (members not in the server fall back to the ID).
 async function memberNames(guild, ids) {
-    const unique = [...new Set(ids.filter(Boolean))];
+    const unique = [...new Set(ids.filter(id => /^\d{15,25}$/.test(String(id ?? ""))))]; // skips test-mode bot captains
     const names = new Map();
     for (let i = 0; i < unique.length; i += 100) {
         const batch = unique.slice(i, i + 100);
@@ -374,6 +375,49 @@ export function guildRouter(client) {
     });
 
     const stageBack = (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}`; next(); };
+
+    // ---------- test mode ----------
+
+    const activeStage = async t => (await getStructure(t.id)).find(s => s.status === "active") ?? null;
+
+    tournament.get("/test", async (req, res) => {
+        if (!req.t.test_mode) return res.redirect(req.baseUrl);
+        const active = await activeStage(req.t);
+        const bots = (await listTeams(req.t.id)).filter(team => team.is_bot && team.status !== "withdrawn").length;
+        res.send(views.testToolsPage({ ctx: req.ctx, t: req.t, counts: req.counts, active, checkin: active?.checkin_status, bots }));
+    });
+
+    tournament.post("/test/bots", action(async req => {
+        const { accepted, waitlisted } = await addBotTeams(req.t, req.body.count);
+        log(req, `🧪 ${accepted + waitlisted} bot teams added to **${req.t.name}**`);
+        return { ok: `Added ${accepted} accepted and ${waitlisted} waitlisted bot teams.` };
+    }));
+
+    tournament.post("/test/bots/remove", action(async req => {
+        const n = await removeBotTeams(req.t);
+        return { ok: `Removed ${n} bot teams.` };
+    }));
+
+    tournament.post("/test/checkin", action(async req => {
+        const active = await activeStage(req.t);
+        if (!active) throw new TournamentError("Draw the groups first.");
+        const { checkedIn, stillWaiting } = await botsCheckIn(req.t, active.id, req.body.percent);
+        return { ok: `${checkedIn} bot teams checked in; ${stillWaiting} still waiting.` };
+    }));
+
+    tournament.post("/test/miss", action(async req => {
+        const active = await activeStage(req.t);
+        if (!active) throw new TournamentError("Draw the groups first.");
+        const n = await botsMissCheckIn(req.t, active.id);
+        return { ok: n ? `${n} bot teams missed their deadline; they'll be removed and replaced within 30 seconds.` : "No bot team is waiting to check in." };
+    }));
+
+    tournament.post("/test/results", action(async req => {
+        const active = await activeStage(req.t);
+        if (!active) throw new TournamentError("Draw the groups first.");
+        const games = await fillRandomResults(req.t, active.id);
+        return { ok: games ? `Filled ${games} game${games === 1 ? "" : "s"} with random results.` : "Every game already has results." };
+    }));
 
     // ---------- check-in ----------
 

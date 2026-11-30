@@ -78,13 +78,14 @@ ${navLink(`${base(guild)}/settings`, "gear-six", "Settings", active === "setting
 function tournamentNav(guild, t, active, nav = {}) {
     const url = base(guild, t);
     return `<a class="nav-back" href="${base(guild)}">${icon("arrow-left")}<span>All tournaments</span></a>
-<div class="nav-title">${h(t.name)}<div>${badge(STATUS_LABELS[t.status], t.status)}</div></div>
+<div class="nav-title">${h(t.name)}<div>${badge(STATUS_LABELS[t.status], t.status)}${t.test_mode ? ` ${badge("Test", "wait")}` : ""}</div></div>
 ${navLink(url, "squares-four", "Overview", active === "overview")}
 ${navLink(`${url}/teams`, "users-three", "Registrations", active === "teams", count(nav.pending))}
 ${navLink(`${url}/requests`, "pencil-simple-line", "Roster changes", active === "requests", count(nav.requests))}
 ${navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups")}
 ${navLink(`${url}/messages`, "chat-circle-text", "Discord messages", active === "messages")}
-${navLink(`${url}/settings`, "gear-six", "Settings", active === "settings")}`;
+${navLink(`${url}/settings`, "gear-six", "Settings", active === "settings")}
+${t.test_mode ? navLink(`${url}/test`, "list-checks", "Test tools", active === "test") : ""}`;
 }
 
 function tournamentLayout({ ctx, t, active, title, crumb, body }) {
@@ -129,7 +130,7 @@ function channelSelect(name, channels, selected, { required = true, empty = "Pic
 
 export function guildHomePage({ user, guild, flash, tournaments }) {
     const rows = tournaments.map(t => `<tr>
-  <td><a href="${base(guild, t)}">${h(t.name)}</a></td>
+  <td><a href="${base(guild, t)}">${h(t.name)}</a>${t.test_mode ? ` ${badge("Test", "wait")}` : ""}</td>
   <td>${badge(STATUS_LABELS[t.status], t.status)}</td>
   <td>${h(t.accepted_count)}/${h(t.max_teams)}</td>
   <td class="muted">${fmtDate(t.created_at)}</td>
@@ -150,6 +151,7 @@ export function guildHomePage({ user, guild, flash, tournaments }) {
     <label>Max teams<input name="max_teams" type="number" min="2" max="512" value="64"></label>
     <label>Min teams to draw groups<input name="min_teams" type="number" min="2" max="512" value="16"></label>
     <label>VIP tickets<input name="vip_tickets" type="number" min="0" max="512" value="0"></label>
+    <label class="check"><input type="checkbox" name="test_mode" value="1"> Test mode (fill with bot teams to rehearse)</label>
     <button class="primary">Create</button>
   </form>
   <p class="muted small">Rules and information start from a preset you can edit. More settings are in the tournament's Settings.</p>
@@ -328,7 +330,7 @@ function teamCard(guild, t, team, names, blocked) {
     return `<article class="team">
   <div class="team-head">
     ${team.logo_url ? `<img class="logo" src="${h(team.logo_url)}" alt="" referrerpolicy="no-referrer">` : ""}
-    <div><strong>${h(team.name)}</strong> <span class="muted">[${h(team.tag)}]</span> ${team.vip ? badge("VIP", "vip") : ""} ${badge(TEAM_STATUS_LABELS[team.status], kind)}
+    <div><strong>${h(team.name)}</strong> <span class="muted">[${h(team.tag)}]</span> ${team.vip ? badge("VIP", "vip") : ""} ${team.is_bot ? badge("Bot", "draft") : ""} ${badge(TEAM_STATUS_LABELS[team.status], kind)}
     <div class="muted small">Captain ${h(names.get(team.captain_discord_id) ?? team.captain_discord_id)}${team.registered_by !== team.captain_discord_id ? ` · applied by ${h(names.get(team.registered_by) ?? team.registered_by)}` : ""} · registered ${fmtDate(team.registered_at)}${team.status_reason ? ` · ${h(team.status_reason)}` : ""}</div></div>
   </div>
   ${playerTable({ ...team, min_players: t.min_players }, names)}
@@ -566,6 +568,51 @@ ${groupCards}`;
         crumb: [["Groups & results", `${base(ctx.guild, t)}/draw`], [stage.name, `${base(ctx.guild, t)}/stages/${stage.id}`], ["Check-in"]],
         body,
     });
+}
+
+// ---------- tournament: test tools ----------
+
+export function testToolsPage({ ctx, t, counts, active, checkin, bots }) {
+    const url = `${base(ctx.guild, t)}/test`;
+    const beforeDraw = ["draft", "registration", "closed"].includes(t.status);
+    const stageLink = active ? `${base(ctx.guild, t)}/stages/${active.id}` : null;
+    const body = `<h1>Test tools</h1>
+<p class="muted small">This tournament is in test mode. Real people can register as normal; bot teams fill the rest. Bot teams are auto-verified and never get DMs, captain roles or group roles, so nobody real is pinged for them. Everything else (sign-up message, group channels, check-in messages, standings) runs for real so you can see it.</p>
+<div class="stats">
+  <a><b>${counts.accepted}</b>/${h(t.max_teams)}<span>accepted</span></a>
+  <a><b>${counts.waitlisted}</b><span>waitlisted</span></a>
+  <a><b>${bots}</b><span>bot teams</span></a>
+</div>
+<section class="card">
+  <h2>1. Fill the tournament</h2>
+  ${beforeDraw ? `<form method="post" action="${url}/bots" class="inline-form">
+    <input type="number" name="count" min="1" max="256" value="${Math.max(1, t.max_teams - counts.accepted + 4)}" class="num" aria-label="Number of bot teams">
+    <button class="primary">Add bot teams</button>
+  </form>
+  <p class="muted small">Bot teams take the free slots first; the rest go on the waitlist (so check-in can pull replacements). Then close registration and draw the groups as normal.</p>
+  <form method="post" action="${url}/bots/remove" class="inline-form" data-confirm="Remove every bot team?"><button class="danger">Remove all bot teams</button></form>`
+    : `<p class="muted small">Groups are drawn, so teams can't be added or removed any more.</p>`}
+</section>
+<section class="card">
+  <h2>2. Check-in</h2>
+  ${!active ? `<p class="muted small">Draw the groups first.</p>` : checkin === "open" ? `
+  <form method="post" action="${url}/checkin" class="inline-form">
+    <input type="number" name="percent" min="0" max="100" value="70" class="num" aria-label="Percent"><span class="muted small">% of waiting bot teams</span>
+    <button>Bots check in</button>
+  </form>
+  <form method="post" action="${url}/miss" class="inline-form" data-confirm="Make every bot team that hasn't checked in miss its deadline now? They're removed and replaced within 30 seconds.">
+    <button class="danger">Unchecked bots miss the deadline now</button>
+  </form>
+  <p class="muted small">Watch the <a href="${stageLink}/checkin">check-in page</a> and the group announcement channels: missed teams are removed and waitlisted teams move up with their own window. Repeat to test chains of replacements.</p>`
+    : `<p class="muted small">Send check-in from the <a href="${stageLink}/checkin">check-in page</a> first.</p>`}
+</section>
+<section class="card">
+  <h2>3. Results</h2>
+  ${active ? `<form method="post" action="${url}/results" class="inline-form"><button>Fill ${h(active.name)} with random results</button></form>
+  <p class="muted small">Fills every game that has no results yet, in every group. Then finish the stage on its <a href="${stageLink}">results page</a> to test advancing.</p>`
+    : `<p class="muted small">Draw the groups first.</p>`}
+</section>`;
+    return tournamentLayout({ ctx, t, active: "test", title: "Test tools", body });
 }
 
 // ---------- tournament: Discord messages ----------
