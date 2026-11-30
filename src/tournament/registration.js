@@ -4,7 +4,7 @@ import {
 } from "discord.js";
 import { getTournament } from "../services/tournament/tournaments.js";
 import {
-    findLastDeniedTeam, findTeamForUser, registerTeam, removeTeam, submitRosterEdit, teamToRoster, TEAM_STATUS_LABELS,
+    EDITABLE_STATUSES, findLastDeniedTeam, findTeamForUser, registerTeam, removeTeam, submitRosterEdit, teamToRoster, TEAM_STATUS_LABELS,
 } from "../services/tournament/teams.js";
 import { BLOCKED_MESSAGE, isApplicationBlocked } from "../services/tournament/bans.js";
 import { ignHasTag, LIMITS } from "../services/tournament/rules.js";
@@ -79,7 +79,7 @@ function draftView(t, draft) {
         .setTitle(editing ? `Edit roster · ${t.name}` : `Register for ${t.name}`)
         .setDescription(lines.join("\n").slice(0, 4000))
         .setFooter({
-            text: editing && draft.teamStatus !== "pending"
+            text: editing && t.status !== "registration"
                 ? "Changes are sent to the admins for approval."
                 : "All players need account level 30+, no emulator and no bans. An admin verifies every team after you submit.",
         });
@@ -121,7 +121,7 @@ function teamView(t, team) {
     if (team.logo_url) embed.setThumbnail(team.logo_url);
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:edit:${t.id}`).setLabel("Edit roster").setEmoji("✏️").setStyle(ButtonStyle.Primary)
-            .setDisabled(t.status !== "registration"),
+            .setDisabled(!EDITABLE_STATUSES.includes(t.status)),
         new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:withdraw:${t.id}`).setLabel("Withdraw team").setStyle(ButtonStyle.Danger)
             .setDisabled(!["registration", "closed"].includes(t.status)),
     );
@@ -227,7 +227,7 @@ async function handleComponent(interaction, t, action) {
     }
 
     if (action === "edit") {
-        if (t.status !== "registration") throw new TournamentError("Roster edits closed when registration closed.");
+        if (!EDITABLE_STATUSES.includes(t.status)) throw new TournamentError("Rosters can't be changed any more: this tournament is over.");
         const team = await findTeamForUser(t.id, interaction.user.id);
         if (!team) throw new TournamentError("You don't have a team in this tournament.");
         if (await isApplicationBlocked(null, t.guild_id, interaction.user.id)) throw new TournamentError(BLOCKED_MESSAGE);
@@ -341,7 +341,11 @@ async function submit(interaction, t, draft) {
         return interaction.update(draftView(t, draft));
     }
     drafts.delete(draftKey(interaction, t.id));
-    if (result.applied) return interaction.update(done(`✅ Roster for **${draft.roster.name}** updated. An admin will verify it.`));
+    if (result.applied) {
+        sendTournamentLog(interaction.client, t.guild_id, `✏️ **${draft.roster.name}** updated its roster in **${t.name}** (<@${interaction.user.id}>).`);
+        const note = team.status === "pending" ? " An admin will verify it." : "";
+        return interaction.update(done(`✅ Roster for **${draft.roster.name}** updated.${note}`));
+    }
     sendTournamentLog(interaction.client, t.guild_id, `✏️ **${team.name}** requested a roster change in **${t.name}**. Review it on the panel.`);
     return interaction.update(done("📨 Roster change sent to the admins. You'll get a DM once it's approved or denied; until then your current roster stands."));
 }

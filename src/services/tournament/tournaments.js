@@ -1,6 +1,7 @@
 import { q, TournamentError } from "./db.js";
 import { emit } from "./events.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT, presetInfo, presetRules } from "./presets.js";
+import { parsePlacementPoints } from "./scoring.js";
 
 // Tournament records and their lifecycle:
 //   draft -> registration (sign-ups + roster edits open) -> closed -> in_progress -> completed
@@ -27,6 +28,9 @@ export const SETTINGS = {
     min_players: { type: "int", min: 1, max: 10, label: "Min players", playerRule: true },
     max_players: { type: "int", min: 1, max: 10, label: "Max players", playerRule: true },
     min_tagged_players: { type: "int", min: 0, max: 10, label: "Players needing the tag", playerRule: true },
+    // Scoring can change until the tournament is over (standings recalculate).
+    placement_points: { type: "points", label: "Placement points (1st, 2nd, ...)", scoring: true },
+    kill_points: { type: "int", min: 0, max: 10, label: "Points per kill", scoring: true },
 };
 
 const DEFAULTS = { max_teams: 64, min_teams: 16, teams_per_group: 16, games_per_stage: 4, vip_tickets: 0, min_players: 4, max_players: 6, min_tagged_players: 3 };
@@ -39,7 +43,13 @@ export function parseSettings(input, { partial = false } = {}) {
             if (!partial && key === "name") throw new TournamentError("Name is required.");
             continue;
         }
-        if (spec.type === "text") {
+        if (spec.type === "points") {
+            try {
+                out[key] = Object.values(parsePlacementPoints(raw)).join(",");
+            } catch (error) {
+                throw new TournamentError(error.message);
+            }
+        } else if (spec.type === "text") {
             const text = String(raw).trim();
             if (!text || text.length > spec.max) throw new TournamentError(`${spec.label} must be 1-${spec.max} characters.`);
             out[key] = text;
@@ -98,6 +108,10 @@ export async function updateSettings(t, input) {
     const locked = ["in_progress", "completed", "cancelled"].includes(t.status);
     for (const key of Object.keys(changes)) {
         if (key === "name") continue;
+        if (SETTINGS[key].scoring) {
+            if (["completed", "cancelled"].includes(t.status)) throw new TournamentError("Scoring is locked once the tournament is over.");
+            continue;
+        }
         if (locked) throw new TournamentError("Settings are locked once groups are drawn.");
         if (SETTINGS[key].playerRule && t.status !== "draft" && t.status !== "registration") {
             throw new TournamentError("Player rules are locked once registration closes.");
@@ -122,10 +136,45 @@ export async function setStatus(t, action) {
     if (!rule.from.includes(t.status)) {
         throw new TournamentError(`Can't ${action} a tournament that is "${STATUS_LABELS[t.status]}".`);
     }
-    await q(null, "UPDATE tournaments SET status = ? WHERE id = ?", [rule.to, t.id]);
+    // A manual open/close replaces the matching timed one, so the scheduler can't undo it.
+    const clear = action === "open" ? ", registration_opens_at = NULL" : action === "close" ? ", registration_closes_at = NULL" : "";
+    await q(null, `UPDATE tournaments SET status = ?${clear} WHERE id = ? AND status = ?`, [rule.to, t.id, t.status]);
     const updated = { ...t, status: rule.to };
+    if (action === "open") updated.registration_opens_at = null;
+    if (action === "close") updated.registration_closes_at = null;
     emit("changed", { tournament: updated });
     return updated;
+}
+
+// ---------- timed registration ----------
+
+// times: { opensAt, closesAt } as unix ms or null (null clears).
+export async function setRegistrationSchedule(t, { opensAt, closesAt }) {
+    if (opensAt && closesAt && closesAt <= opensAt) throw new TournamentError("Registration must close after it opens.");
+    if (opensAt && t.status !== "draft" && t.status !== "closed") throw new TournamentError("An opening time only applies before registration opens.");
+    if (closesAt && ["in_progress", "completed", "cancelled"].includes(t.status)) throw new TournamentError("Registration is already over.");
+    await q(null, "UPDATE tournaments SET registration_opens_at = ?, registration_closes_at = ? WHERE id = ?", [opensAt || null, closesAt || null, t.id]);
+    return { ...t, registration_opens_at: opensAt || null, registration_closes_at: closesAt || null };
+}
+
+// Opens / closes registration for every tournament whose time has come. Returns
+// [{ tournament, action }] for logging. Each time is cleared once it fires.
+export async function runScheduledRegistration(now = Date.now()) {
+    const due = await q(null, `
+        SELECT * FROM tournaments
+        WHERE (status IN ('draft', 'closed') AND registration_opens_at IS NOT NULL AND registration_opens_at <= ?)
+           OR (status = 'registration' AND registration_closes_at IS NOT NULL AND registration_closes_at <= ?)
+    `, [now, now]);
+    const done = [];
+    for (const t of due) {
+        const action = t.status === "registration" ? "close" : "open";
+        try {
+            done.push({ tournament: await setStatus(t, action), action });
+        } catch (error) {
+            console.error(`[tournament] Scheduled ${action} failed for tournament ${t.id}:`, error.message);
+        }
+    }
+    return done;
 }
 
 // Captain role given to accepted teams' captains (null = none). The Discord side

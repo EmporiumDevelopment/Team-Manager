@@ -236,6 +236,10 @@ export function attachTournamentDiscord(client) {
         dmCaptain(client, team, reason ? `${text}\n> ${reason}` : text).catch(() => {});
     });
 
+    tournamentEvents.on("roster", ({ tournament, team }) => {
+        queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
+    });
+
     tournamentEvents.on("request", ({ tournament, team, approved }) => {
         // An approved edit can change the captain: move the role with it.
         if (approved) queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));

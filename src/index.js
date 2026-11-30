@@ -16,6 +16,7 @@ import { isAnnouncementInteraction, handleAnnouncementInteraction } from './util
 import { safeReply } from './utils/interactionReply.js';
 import { isTournamentInteraction, handleTournamentInteraction } from './tournament/registration.js';
 import { attachTournamentDiscord } from './tournament/discord.js';
+import { startTournamentScheduler } from './tournament/scheduler.js';
 import { startPanel } from './panel/server.js';
 import { revokeUserSessions } from './panel/auth.js';
 import { getManagerRoleId } from './services/botManager.js';
@@ -49,6 +50,7 @@ client.once(Events.ClientReady, () => {
     startTikTokWatcher(client);
     announcePendingUpdate(client).catch(error => console.error("[updater] Update notice failed:", error));
     attachTournamentDiscord(client);
+    startTournamentScheduler(client);
     try {
         startPanel(client);
     } catch (error) {

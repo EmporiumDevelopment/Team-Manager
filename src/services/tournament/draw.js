@@ -1,6 +1,6 @@
 import { q, placeholders, withTransaction, TournamentError } from "./db.js";
 import { planStages, splitIntoGroups } from "./stages.js";
-import { computeStandings, selectQualifiers } from "./scoring.js";
+import { computeStandings, scoringFor, selectQualifiers } from "./scoring.js";
 import { emit } from "./events.js";
 
 // Group draws and stage progression. Drawing plans every stage from the number of
@@ -80,6 +80,22 @@ export async function getStructure(tournamentId) {
     return stages;
 }
 
+// Changes how many games a stage plays. Can't drop below a game that already has results.
+export async function setStageGames(tournament, stageId, games) {
+    const n = Number(games);
+    if (!Number.isInteger(n) || n < 1 || n > 20) throw new TournamentError("Games must be a whole number from 1 to 20.");
+    const [stage] = await q(null, "SELECT * FROM tournament_stages WHERE id = ? AND tournament_id = ?", [Number(stageId) || 0, tournament.id]);
+    if (!stage) throw new TournamentError("Stage not found.");
+    if (stage.status === "completed") throw new TournamentError("This stage is finished.");
+    const [{ played }] = await q(null, `
+        SELECT COALESCE(MAX(r.game_number), 0) AS played FROM tournament_results r
+        JOIN tournament_groups g ON g.id = r.group_id WHERE g.stage_id = ?
+    `, [stage.id]);
+    if (n < Number(played)) throw new TournamentError(`Game ${played} already has results, so this stage needs at least ${played} games.`);
+    await q(null, "UPDATE tournament_stages SET games = ? WHERE id = ?", [n, stage.id]);
+    emit("results", { tournament, stageId: stage.id });
+}
+
 // Groups that still have empty team/game cells.
 export function missingResults(stage, results) {
     return stage.groups.map(g => {
@@ -113,7 +129,7 @@ export async function advanceStage(tournament, stageId) {
             await q(conn, "UPDATE tournaments SET status = 'completed' WHERE id = ?", [tournament.id]);
             return;
         }
-        const standings = stage.groups.map(g => computeStandings(g.teamIds, results.filter(r => r.group_id === g.id)));
+        const standings = stage.groups.map(g => computeStandings(g.teamIds, results.filter(r => r.group_id === g.id), scoringFor(tournament)));
         const qualifiers = selectQualifiers(standings, stage.advance_per_group, stage.wildcards);
         await insertGroups(conn, tournament.id, next.id, splitIntoGroups(qualifiers, next.group_count));
         await q(conn, "UPDATE tournament_stages SET status = 'active' WHERE id = ?", [next.id]);

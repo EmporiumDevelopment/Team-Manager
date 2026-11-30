@@ -188,6 +188,12 @@ const COLUMNS = [
     ["tournaments", "info_text", "TEXT DEFAULT NULL"],
     ["tournaments", "info_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "info_message_id", "VARCHAR(30) DEFAULT NULL"],
+    // Scoring: placement points for 1st, 2nd, ... and points per kill.
+    ["tournaments", "placement_points", "VARCHAR(120) NOT NULL DEFAULT '10,6,5,4,3,2,1,1'"],
+    ["tournaments", "kill_points", "INT NOT NULL DEFAULT 1"],
+    // Timed registration (unix ms, cleared once it fires so admins can override).
+    ["tournaments", "registration_opens_at", "BIGINT DEFAULT NULL"],
+    ["tournaments", "registration_closes_at", "BIGINT DEFAULT NULL"],
 ];
 
 async function ensureColumn(db, table, column, definition) {

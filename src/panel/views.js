@@ -1,7 +1,8 @@
 import { STATUS_LABELS, SETTINGS, messageText } from "../services/tournament/tournaments.js";
 import { TEAM_STATUS_LABELS } from "../services/tournament/teams.js";
 import { VISIBILITY_LABELS } from "../services/tournament/results.js";
-import { PLACEMENT_POINTS, KILL_POINTS } from "../services/tournament/scoring.js";
+import { scoringFor } from "../services/tournament/scoring.js";
+import { formatTime, toInput, zoneLabel } from "./time.js";
 import { ignHasTag } from "../services/tournament/rules.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT } from "../services/tournament/presets.js";
 import { icon } from "./icons.js";
@@ -254,7 +255,10 @@ export function overviewPage({ ctx, t, counts, requestCount, logChannelId }) {
   <a href="${url}/requests"><b>${requestCount}</b><span>roster changes</span></a>
 </div>
 <div class="split">
-<section class="card grow"><h2>Next step</h2><p>${h(NEXT_STEPS[t.status])}</p></section>
+<section class="card grow"><h2>Next step</h2><p>${h(NEXT_STEPS[t.status])}</p>
+  ${t.registration_opens_at ? `<p class="muted small">Registration opens automatically ${h(formatTime(t.registration_opens_at))}.</p>` : ""}
+  ${t.registration_closes_at ? `<p class="muted small">Registration closes automatically ${h(formatTime(t.registration_closes_at))}.</p>` : ""}
+</section>
 <section class="card side"><h2>Setup checklist</h2><ul class="checklist">
   ${check(t.signup_message_id, "Sign-up message posted", `${url}/messages`)}
   ${check(t.rules_message_id, "Rules posted", `${url}/messages`)}
@@ -420,6 +424,8 @@ export function stagePage({ ctx, t, stage }) {
     const visibility = `<form method="post" action="${url}/stages/${stage.id}/visibility" class="inline-form">
   <select name="visibility">${Object.entries(VISIBILITY_LABELS).map(([v, label]) => `<option value="${v}"${v === stage.results_visibility ? " selected" : ""}>${h(label)}</option>`).join("")}</select>
   <button>Set visibility</button></form>`;
+    const gamesForm = stage.status !== "completed" ? `<form method="post" action="${url}/stages/${stage.id}/games" class="inline-form">
+  <input type="number" name="games" min="1" max="20" value="${h(stage.games)}" class="num" aria-label="Games in this stage"><button>Set games</button></form>` : "";
     const advance = stage.status === "active"
         ? `<form method="post" action="${url}/stages/${stage.id}/advance" data-confirm="Finish ${h(stage.name)}? Qualifiers are drawn into the next stage and results here lock.">
   <button class="primary">Finish stage &amp; advance</button></form>`
@@ -429,7 +435,7 @@ export function stagePage({ ctx, t, stage }) {
   ${stage.status === "active" ? `<a class="button" href="${url}/groups/${g.id}">Enter results</a>` : ""}</div>
   ${standingsTable(g.standings, stage.games)}
 </section>`).join("");
-    const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${visibility}${advance}</div></div>
+    const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${gamesForm}${visibility}${advance}</div></div>
 <p class="muted small">Visibility: <b>${h(VISIBILITY_LABELS[stage.results_visibility])}</b>. Public standings are posted to the results channel${t.results_channel_id ? "" : ` (none set yet: pick one in <a href="${url}/settings">Settings</a>)`} and update when you save results. Top ${h(stage.advance_per_group || "—")} per group${stage.wildcards ? ` + ${h(stage.wildcards)} wildcards` : ""} advance.</p>
 ${groups}`;
     return tournamentLayout({ ctx, t, active: "groups", title: stage.name, crumb: [["Groups & results", `${url}/draw`], [stage.name]], body });
@@ -450,7 +456,7 @@ export function groupPage({ ctx, t, detail }) {
     }).join("")}
   <td class="total" data-total></td>
 </tr>`).join("");
-    const points = h(JSON.stringify({ placement: PLACEMENT_POINTS, kill: KILL_POINTS }));
+    const points = h(JSON.stringify(scoringFor(t)));
     const label = `Group ${group.group_number}`;
     const body = `<h1>${h(stage.name)} · ${label}</h1>
 <section class="card">
@@ -511,12 +517,14 @@ function settingsForm(guild, t) {
     const locked = ["in_progress", "completed", "cancelled"].includes(t.status);
     const playerLocked = !["draft", "registration"].includes(t.status);
     const fields = Object.entries(SETTINGS).map(([key, spec]) => {
-        const disabled = key !== "name" && (locked || (spec.playerRule && playerLocked));
-        const attrs = spec.type === "int" ? `type="number" min="${spec.min}" max="${spec.max}"` : `maxlength="${spec.max}"`;
+        const over = ["completed", "cancelled"].includes(t.status);
+        const disabled = key !== "name" && (spec.scoring ? over : (locked || (spec.playerRule && playerLocked)));
+        const attrs = spec.type === "int" ? `type="number" min="${spec.min}" max="${spec.max}"`
+            : spec.type === "points" ? `maxlength="120" placeholder="10,6,5,4,3,2,1,1"` : `maxlength="${spec.max}"`;
         return `<label>${h(spec.label)}<input name="${key}" ${attrs} value="${h(t[key])}"${disabled ? " disabled" : ""}></label>`;
     }).join("");
     return `<form method="post" action="${base(guild, t)}/settings" class="grid-form">${fields}<div><button class="primary">Save settings</button></div></form>
-<p class="muted small">Games per stage is a placeholder (1 day = ${h(t.games_per_stage)} games). Player rules lock when registration closes; everything except the name locks when groups are drawn.</p>`;
+<p class="muted small">Games per stage is the default for new stages; each stage's game count can also be changed on its results page. Player rules lock when registration closes, scoring stays editable until the tournament ends (standings recalculate), and everything else locks when groups are drawn.</p>`;
 }
 
 function captainRoleCard(guild, t, roles) {
@@ -534,11 +542,26 @@ function captainRoleCard(guild, t, roles) {
   </section>`;
 }
 
+function scheduleCard(guild, t) {
+    const canOpen = ["draft", "closed"].includes(t.status);
+    const canClose = ["draft", "registration", "closed"].includes(t.status);
+    return `<section class="card">
+    <h2>Registration schedule</h2>
+    <p class="muted small">Opens and closes registration automatically (${h(zoneLabel())}). The Open / Close buttons on the Overview still work any time and replace the timed action.</p>
+    <form method="post" action="${base(guild, t)}/schedule" class="stack">
+      <label>Opens at<input type="datetime-local" name="opens_at" value="${h(toInput(t.registration_opens_at))}"${canOpen ? "" : " disabled"}></label>
+      <label>Closes at<input type="datetime-local" name="closes_at" value="${h(toInput(t.registration_closes_at))}"${canClose ? "" : " disabled"}></label>
+      <div class="actions"><button>Save schedule</button><button name="clear" value="1" class="danger">Clear</button></div>
+    </form>
+  </section>`;
+}
+
 export function settingsPage({ ctx, t, channels, roles }) {
     const body = `<h1>Settings</h1>
 <div class="split">
 <section class="card grow"><h2>Tournament</h2>${settingsForm(ctx.guild, t)}</section>
 <aside class="side">
+  ${scheduleCard(ctx.guild, t)}
   <section class="card">
     <h2>Results channel</h2>
     <p class="muted small">Public standings are posted here.</p>

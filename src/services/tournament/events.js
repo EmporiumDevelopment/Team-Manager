@@ -9,6 +9,7 @@ import { EventEmitter } from "events";
 //   "changed"  { tournament }                          counts/status changed: refresh sign-up message
 //   "results"  { tournament, stageId }                 results or visibility changed
 //   "captainRole" { tournament }                       captain role setting changed: move grants
+//   "roster"   { tournament, team }                    a roster was edited directly (captain may have changed)
 export const tournamentEvents = new EventEmitter();
 
 export function emit(name, payload) {

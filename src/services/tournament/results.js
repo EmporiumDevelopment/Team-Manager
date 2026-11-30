@@ -1,5 +1,5 @@
 import { q, placeholders, withTransaction, TournamentError } from "./db.js";
-import { computeStandings } from "./scoring.js";
+import { computeStandings, scoringFor } from "./scoring.js";
 import { getStructure } from "./draw.js";
 import { emit } from "./events.js";
 
@@ -21,7 +21,7 @@ export async function getGroupDetail(tournament, groupId) {
         if (!group) continue;
         const results = await q(null, "SELECT * FROM tournament_results WHERE group_id = ?", [group.id]);
         const teams = await teamsById(tournament.id);
-        const standings = computeStandings(group.teamIds, results).map(row => ({ ...row, team: teams.get(row.teamId) }));
+        const standings = computeStandings(group.teamIds, results, scoringFor(tournament)).map(row => ({ ...row, team: teams.get(row.teamId) }));
         return { stage, group, results, standings, teams: group.teamIds.map(id => teams.get(id)) };
     }
     throw new TournamentError("Group not found.");
@@ -79,7 +79,7 @@ export async function getStageStandings(tournament, stageId) {
     stage.groups = stage.groups.map(g => ({
         ...g,
         resultCount: results.filter(r => r.group_id === g.id).length,
-        standings: computeStandings(g.teamIds, results.filter(r => r.group_id === g.id)).map(row => ({ ...row, team: teams.get(row.teamId) })),
+        standings: computeStandings(g.teamIds, results.filter(r => r.group_id === g.id), scoringFor(tournament)).map(row => ({ ...row, team: teams.get(row.teamId) })),
     }));
     return stage;
 }

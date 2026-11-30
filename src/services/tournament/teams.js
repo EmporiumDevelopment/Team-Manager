@@ -192,20 +192,27 @@ export async function registerTeam(tournament, roster, userId) {
 // Captain's edit during registration. A team still awaiting verification is updated
 // directly (an admin reviews it anyway); accepted / waitlisted teams get a request an
 // admin must approve. Returns { ok, applied | requested, problems }.
+// Roster edits: free while registration is open (applied straight away), then through
+// admin approval once it has closed, including after the draw (substitutes).
+export const EDITABLE_STATUSES = ["registration", "closed", "in_progress"];
+
 export async function submitRosterEdit(tournament, team, roster, userId) {
-    if (tournament.status !== "registration") throw new TournamentError("Roster edits closed when registration closed.");
+    if (!EDITABLE_STATUSES.includes(tournament.status)) throw new TournamentError("Rosters can't be changed any more: this tournament is over.");
     if (!ACTIVE.includes(team.status)) throw new TournamentError("This team is no longer in the tournament.");
     if (userId !== team.captain_discord_id && userId !== team.registered_by) throw new TournamentError("Only the team's captain can edit the roster.");
 
-    return withTransaction(async conn => {
+    const result = await withTransaction(async conn => {
         if (await isApplicationBlocked(conn, tournament.guild_id, userId)) return { ok: false, problems: [BLOCKED_MESSAGE] };
         const problems = await allProblems(conn, tournament, roster, { excludeTeamId: team.id, userId });
         if (problems.length) return { ok: false, problems };
 
-        if (team.status === "pending") {
+        if (tournament.status === "registration") {
             await writeRoster(conn, team.id, tournament.id, roster);
-            // The roster changed, so the manual checks must be done again.
-            await q(conn, "UPDATE tournament_teams SET check_level = 0, check_emulator = 0, check_ingame_ban = 0 WHERE id = ?", [team.id]);
+            // A team still awaiting verification gets its manual checks done again.
+            if (team.status === "pending") {
+                await q(conn, "UPDATE tournament_teams SET check_level = 0, check_emulator = 0, check_ingame_ban = 0 WHERE id = ?", [team.id]);
+            }
+            await q(conn, "UPDATE tournament_roster_requests SET status = 'superseded' WHERE team_id = ? AND status = 'pending'", [team.id]);
             return { ok: true, applied: true };
         }
 
@@ -215,6 +222,9 @@ export async function submitRosterEdit(tournament, team, roster, userId) {
         `, [team.id, tournament.id, userId, JSON.stringify(roster)]);
         return { ok: true, requested: true };
     });
+    // The captain may have changed: let the Discord side move roles.
+    if (result.applied) emit("roster", { tournament, team: await getTeam(tournament.id, team.id) });
+    return result;
 }
 
 export async function listRosterRequests(tournamentId) {

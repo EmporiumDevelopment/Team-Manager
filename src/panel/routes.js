@@ -4,14 +4,16 @@ import * as views from "./views.js";
 import { TournamentError } from "../services/tournament/db.js";
 import {
     createTournament, getTournamentLogChannel, listTournaments, requireTournament, setCaptainRole, setChannels, setMessageText,
-    setStatus, setTournamentLogChannel, teamCounts, updateSettings,
+    setRegistrationSchedule, setStatus, setTournamentLogChannel, teamCounts, updateSettings,
 } from "../services/tournament/tournaments.js";
+import { emit } from "../services/tournament/events.js";
+import { fromInput } from "./time.js";
 import { MESSAGE_KINDS } from "../services/tournament/presets.js";
 import { roleProblem } from "../tournament/captainRoles.js";
 import {
     acceptTeam, deleteTeam, fillSlots, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, setChecks, setVip,
 } from "../services/tournament/teams.js";
-import { advanceStage, drawGroups, getStructure, previewDraw } from "../services/tournament/draw.js";
+import { advanceStage, drawGroups, getStructure, previewDraw, setStageGames } from "../services/tournament/draw.js";
 import { getGroupDetail, getStageStandings, saveGroupResults, setVisibility, VISIBILITY_LABELS } from "../services/tournament/results.js";
 import {
     addBan, blockApplicant, listApplicationBlocks, listBans, removeBan, unblockApplicant,
@@ -267,8 +269,30 @@ export function guildRouter(client) {
         const updated = await updateSettings(req.t, req.body);
         // More slots may let waitlisted teams in.
         if (updated.max_teams > req.t.max_teams) await fillSlots(updated);
+        // New scoring: recalculate posted standings.
+        if (updated.placement_points !== req.t.placement_points || updated.kill_points !== req.t.kill_points) {
+            for (const stage of await getStructure(req.t.id)) emit("results", { tournament: updated, stageId: stage.id });
+        }
         await refreshSignupMessage(client, req.t.id, req.guild.id).catch(() => {});
         return { ok: "Settings saved." };
+    }));
+
+    tournament.post("/schedule", action(async req => {
+        let times = { opensAt: null, closesAt: null };
+        if (!req.body.clear) {
+            try {
+                times = { opensAt: fromInput(req.body.opens_at), closesAt: fromInput(req.body.closes_at) };
+            } catch (error) {
+                throw new TournamentError(error.message);
+            }
+            const now = Date.now();
+            if ((times.opensAt && times.opensAt < now - 60000) || (times.closesAt && times.closesAt < now - 60000)) {
+                throw new TournamentError("Pick times in the future.");
+            }
+        }
+        await setRegistrationSchedule(req.t, times);
+        log(req, times.opensAt || times.closesAt ? `⏰ Registration schedule for **${req.t.name}** updated` : `⏰ Registration schedule for **${req.t.name}** cleared`);
+        return { ok: times.opensAt || times.closesAt ? "Schedule saved." : "Schedule cleared." };
     }));
 
     tournament.post("/signup", action(async req => {
@@ -345,6 +369,11 @@ export function guildRouter(client) {
     });
 
     const stageBack = (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}`; next(); };
+
+    tournament.post("/stages/:stageId/games", stageBack, action(async req => {
+        await setStageGames(req.t, req.params.stageId, req.body.games);
+        return { ok: `This stage now has ${Number(req.body.games)} games.` };
+    }));
 
     tournament.post("/stages/:stageId/visibility", stageBack, action(async req => {
         await setVisibility(req.t, req.params.stageId, req.body.visibility);
