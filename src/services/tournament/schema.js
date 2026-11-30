@@ -132,6 +132,16 @@ const TABLES = [
         INDEX idx_checkins_due (stage_id, checked_in_at, deadline)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // Team logos uploaded by captains (served publicly by the panel at /logos/<id>).
+    `CREATE TABLE IF NOT EXISTS tournament_logos (
+        id CHAR(32) PRIMARY KEY,
+        guild_id VARCHAR(30) NOT NULL,
+        uploaded_by VARCHAR(30) NOT NULL,
+        mime VARCHAR(20) NOT NULL,
+        data MEDIUMBLOB NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // Server-wide tournament settings.
     `CREATE TABLE IF NOT EXISTS tournament_guild_settings (
         guild_id VARCHAR(30) PRIMARY KEY,

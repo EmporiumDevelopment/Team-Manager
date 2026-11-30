@@ -1,7 +1,8 @@
 import {
     ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags, ModalBuilder,
-    StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, UserSelectMenuBuilder,
+    StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, UserSelectMenuBuilder, LabelBuilder, FileUploadBuilder,
 } from "discord.js";
+import { MAX_LOGO_BYTES, logoUrl, saveLogo } from "../services/tournament/logos.js";
 import { getTournament } from "../services/tournament/tournaments.js";
 import {
     EDITABLE_STATUSES, findLastDeniedTeam, findTeamForUser, registerTeam, removeTeam, submitRosterEdit, teamToRoster, TEAM_STATUS_LABELS,
@@ -97,11 +98,12 @@ function draftView(t, draft) {
         new UserSelectMenuBuilder().setCustomId(`${SIGNUP_PREFIX}:captain:${id}`).setPlaceholder("Captain").setDefaultUsers([r.captainId]),
     );
     const rows = [buttons, captain];
-    if (r.players.length) {
+    if (r.players.length || r.logoUrl) {
         const options = r.players.flatMap((p, i) => [
             { label: `Edit player ${i + 1}: ${p.ign}`.slice(0, 100), value: `edit:${i}`, emoji: "✏️" },
             { label: `Remove player ${i + 1}: ${p.ign}`.slice(0, 100), value: `remove:${i}`, emoji: "🗑️" },
         ]);
+        if (r.logoUrl) options.push({ label: "Remove logo", value: "logo:0", emoji: "🖼️" });
         rows.push(new ActionRowBuilder().addComponents(
             new StringSelectMenuBuilder().setCustomId(`${SIGNUP_PREFIX}:player:${id}`).setPlaceholder("Edit or remove a player…").addOptions(options),
         ));
@@ -147,12 +149,41 @@ function input(id, label, { value, required = true, max, placeholder } = {}) {
     return new ActionRowBuilder().addComponents(field);
 }
 
+function labelledInput(id, label, { value, max, description } = {}) {
+    const field = new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setRequired(true);
+    if (max) field.setMaxLength(max);
+    if (value) field.setValue(String(value).slice(0, max ?? 4000));
+    const wrapper = new LabelBuilder().setLabel(label).setTextInputComponent(field);
+    if (description) wrapper.setDescription(description);
+    return wrapper;
+}
+
+// Name, tag and an optional logo upload. A form can't show a file already uploaded, so
+// leaving the logo empty keeps the current one.
 function detailsModal(t, roster) {
-    return new ModalBuilder().setCustomId(`${MODAL_PREFIX}:details:${t.id}`).setTitle("Team details").addComponents(
-        input("name", "Team name", { value: roster.name, max: LIMITS.teamName }),
-        input("tag", "Team tag (as it appears in player names)", { value: roster.tag, max: LIMITS.tag }),
-        input("logo", "Logo image link (optional)", { value: roster.logoUrl, required: false, max: LIMITS.logoUrl, placeholder: "https://…" }),
+    const logo = new LabelBuilder()
+        .setLabel(roster.logoUrl ? "New logo (optional)" : "Logo (optional)")
+        .setDescription(`PNG, JPG, WebP or GIF, up to 1 MB.${roster.logoUrl ? " Leave empty to keep the current logo." : ""}`)
+        .setFileUploadComponent(new FileUploadBuilder().setCustomId("logo").setRequired(false).setMinValues(0).setMaxValues(1));
+    return new ModalBuilder().setCustomId(`${MODAL_PREFIX}:details:${t.id}`).setTitle("Team details").addLabelComponents(
+        labelledInput("name", "Team name", { value: roster.name, max: LIMITS.teamName }),
+        labelledInput("tag", "Team tag", { value: roster.tag, max: LIMITS.tag, description: "As it appears in your players' in-game names" }),
+        logo,
     );
+}
+
+// Downloads the uploaded logo (if any), checks it and stores it. Returns the new URL,
+// null when nothing was uploaded, or throws a TournamentError with the reason.
+async function storeUploadedLogo(interaction) {
+    const files = interaction.fields.getUploadedFiles("logo");
+    const file = files?.first();
+    if (!file) return null;
+    if (!logoUrl("x")) throw new TournamentError("Logo uploads need the web panel to be running (PANEL_URL isn't set).");
+    if (file.size > MAX_LOGO_BYTES) throw new TournamentError("The logo must be 1 MB or smaller.");
+    const response = await fetch(file.url, { signal: AbortSignal.timeout(15000) }).catch(() => null);
+    if (!response?.ok) throw new TournamentError("Couldn't download that file from Discord. Try again.");
+    const id = await saveLogo(interaction.guildId, interaction.user.id, Buffer.from(await response.arrayBuffer()));
+    return logoUrl(id);
 }
 
 function playerModal(t, index, player) {
@@ -267,6 +298,11 @@ async function handleComponent(interaction, t, action) {
     }
     if (action === "player") {
         const [kind, indexText] = interaction.values[0].split(":");
+        if (kind === "logo") {
+            roster.logoUrl = "";
+            saveDraft(interaction, t.id, draft);
+            return interaction.update(draftView(t, draft));
+        }
         const index = Number(indexText);
         if (!roster.players[index]) return interaction.update(draftView(t, draft));
         if (kind === "edit") return interaction.showModal(playerModal(t, index, roster.players[index]));
@@ -290,7 +326,10 @@ async function handleComponent(interaction, t, action) {
 
 async function handleModal(interaction, t, form, extra) {
     const draft = getDraft(interaction, t.id);
-    const respond = payload => (interaction.isFromMessage() ? interaction.update(payload) : interaction.reply({ ...payload, flags: MessageFlags.Ephemeral }));
+    // Acknowledge straight away: downloading a logo can take a moment.
+    if (interaction.isFromMessage()) await interaction.deferUpdate();
+    else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const respond = payload => interaction.editReply(payload);
     if (!draft) return respond(done("This draft expired. Press **Register team** or **My team** again."));
     const field = id => interaction.fields.getTextInputValue(id)?.trim() ?? "";
     const roster = draft.roster;
@@ -298,7 +337,13 @@ async function handleModal(interaction, t, form, extra) {
     if (form === "details") {
         roster.name = field("name");
         roster.tag = field("tag");
-        roster.logoUrl = field("logo");
+        try {
+            const uploaded = await storeUploadedLogo(interaction);
+            if (uploaded) roster.logoUrl = uploaded;
+        } catch (error) {
+            if (!(error instanceof TournamentError)) throw error;
+            draft.notice = `⚠️ Logo not saved: ${error.message}`;
+        }
     } else if (form === "player") {
         const player = { ign: field("ign"), gameId: field("gameId").replace(/\s/g, "") };
         const member = await resolveMember(interaction.guild, field("discord"));

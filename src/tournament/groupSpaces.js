@@ -79,7 +79,7 @@ export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
         if (!role) {
             role = await guild.roles.create({
                 name: `${groupShortName(stage, group)} · ${t.name}`.slice(0, 100),
-                color: stage.group_count > 1 ? groupColour(group.group_number).hex : SINGLE_GROUP_COLOUR,
+                colors: { primaryColor: stage.group_count > 1 ? groupColour(group.group_number).hex : SINGLE_GROUP_COLOUR },
                 mentionable: true,
                 reason,
             });

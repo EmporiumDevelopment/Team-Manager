@@ -4,6 +4,7 @@ import { fileURLToPath } from "url";
 import { createAuth, purgeExpiredSessions } from "./auth.js";
 import { guildRouter } from "./routes.js";
 import * as views from "./views.js";
+import { getLogo } from "../services/tournament/logos.js";
 
 // The web panel runs inside the bot process (the host only runs one start command) and
 // listens on PANEL_PORT, or on SERVER_PORT, the port Pterodactyl-style hosts allocate.
@@ -41,6 +42,19 @@ export function startPanel(client) {
     app.use("/static", express.static(PUBLIC_DIR, { maxAge: "1h" }));
     app.use(express.urlencoded({ extended: false, limit: "200kb", parameterLimit: 2000 }));
     app.use(auth.sameOrigin);
+
+    // Team logos are public (Discord embeds load them). IDs are random and never reused.
+    app.get("/logos/:id", async (req, res, next) => {
+        try {
+            const logo = await getLogo(req.params.id);
+            if (!logo) return res.status(404).end();
+            res.setHeader("Content-Type", logo.mime);
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+            res.send(logo.data);
+        } catch (error) {
+            next(error);
+        }
+    });
 
     const message = (res, status, title, text) => res.status(status).send(views.messagePage(title, text));
     app.get("/login", (req, res) => res.send(views.loginPage({ removed: req.query.removed === "1" })));
