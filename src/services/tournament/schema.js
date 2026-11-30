@@ -142,6 +142,21 @@ const TABLES = [
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // Results sheet backgrounds (one per tournament section) and where the rows go on them.
+    // layout = JSON, see services/tournament/sheets.js.
+    `CREATE TABLE IF NOT EXISTS tournament_sheet_templates (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        guild_id VARCHAR(30) NOT NULL,
+        name VARCHAR(80) NOT NULL,
+        mime VARCHAR(20) NOT NULL,
+        data MEDIUMBLOB NOT NULL,
+        width INT NOT NULL,
+        height INT NOT NULL,
+        layout TEXT NOT NULL,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_sheet_templates_guild (guild_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // Server-wide tournament settings.
     `CREATE TABLE IF NOT EXISTS tournament_guild_settings (
         guild_id VARCHAR(30) PRIMARY KEY,
@@ -233,6 +248,9 @@ const COLUMNS = [
     // Test mode: real people register, the rest are generated bot teams.
     ["tournaments", "test_mode", "TINYINT NOT NULL DEFAULT 0"],
     ["tournament_teams", "is_bot", "TINYINT NOT NULL DEFAULT 0"],
+    // Which results sheet background to use: per stage, else the tournament default.
+    ["tournaments", "sheet_template_id", "INT DEFAULT NULL"],
+    ["tournament_stages", "sheet_template_id", "INT DEFAULT NULL"],
 ];
 
 async function ensureColumn(db, table, column, definition) {

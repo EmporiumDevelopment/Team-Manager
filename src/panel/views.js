@@ -71,6 +71,7 @@ function guildNav(guild, active) {
     return `<div class="nav-title">${h(guild.name)}</div>
 ${navLink(base(guild), "trophy", "Tournaments", active === "tournaments")}
 ${navLink(`${base(guild)}/bans`, "prohibit", "Ban list", active === "bans")}
+${navLink(`${base(guild)}/sheets`, "squares-four", "Results sheets", active === "sheets")}
 ${navLink(`${base(guild)}/settings`, "gear-six", "Settings", active === "settings")}`;
 }
 
@@ -219,6 +220,76 @@ ${bans.length ? `<table><thead><tr><th>Player ID</th><th>Discord</th><th>Reason<
 </form><p class="muted small">Fill in either or both IDs.</p></section></div>
 ${blocksSection(guild, blocks, names)}`,
     });
+}
+
+// ---------- server: results sheet templates ----------
+
+export function sheetsPage({ user, guild, flash, templates }) {
+    const url = `${base(guild)}/sheets`;
+    const cards = templates.map(tp => `<a class="template-card" href="${url}/${tp.id}">
+  <img src="${url}/${tp.id}/preview.png?v=${new Date(tp.updated_at).getTime()}" alt="" loading="lazy">
+  <span><strong>${h(tp.name)}</strong><span class="muted small">${tp.width}×${tp.height}</span></span></a>`).join("");
+    return layout({
+        title: "Results sheets", user, guild, flash,
+        crumbs: [[guild.name, base(guild)], ["Results sheets"]],
+        nav: guildNav(guild, "sheets"),
+        body: `<h1>Results sheets</h1>
+<p class="muted small">Upload a background for each part of a tournament (group stage, semi-finals, finals ...). The bot writes the results onto it: one sheet per game and one overall sheet per group. After uploading, open a template to line its rows up with the slots on your design.</p>
+<section class="card">
+  <h2>Upload a template</h2>
+  <form method="post" action="${url}/upload" class="inline-form" data-upload>
+    <input name="name" placeholder="Name, e.g. Group stage" maxlength="80" required>
+    <input type="file" name="file" accept="image/png,image/jpeg,image/webp" required>
+    <button class="primary">Upload</button>
+  </form>
+  <p class="muted small">PNG, JPG or WebP up to 10 MB. The row positions start from the 18-slot Winter Wonderland layout and scale to your image's size.</p>
+</section>
+${templates.length ? `<div class="template-grid">${cards}</div>` : `<section class="card"><p class="muted">No templates yet.</p></section>`}`,
+    });
+}
+
+export function sheetEditorPage({ user, guild, flash, template }) {
+    const url = `${base(guild)}/sheets/${template.id}`;
+    const L = template.layout;
+    const n = (name, label, value, step = 1) => `<label>${h(label)}<input type="number" step="${step}" name="${name}" value="${h(value)}"></label>`;
+    const box = (name, label, on) => `<label class="check"><input type="checkbox" name="${name}" value="1"${on ? " checked" : ""}> ${h(label)}</label>`;
+    const column = (c, i) => `<fieldset class="card"><legend>Column ${i + 1} (x positions)</legend><div class="grid-form pair">
+  ${n(`c${i}_pos`, "Position (centre)", c.pos)}${n(`c${i}_logo`, "Logo (centre)", c.logo ?? c.name - 30)}
+  ${n(`c${i}_name`, "Team name (start)", c.name)}${n(`c${i}_nameWidth`, "Team name max width", c.nameWidth)}
+  ${n(`c${i}_wins`, "WWCD (centre)", c.wins)}${n(`c${i}_place`, "Place (centre)", c.place)}
+  ${n(`c${i}_kills`, "Kills (centre)", c.kills)}${n(`c${i}_total`, "Total (centre)", c.total)}
+</div></fieldset>`;
+    const stamp = new Date(template.updated_at).getTime();
+    const body = `<div class="row-between"><h1>${h(template.name)}</h1>
+  <form method="post" action="${url}/delete" data-confirm="Delete this template? Stages using it go back to the tournament default."><button class="danger">Delete</button></form></div>
+<div class="split">
+<section class="grow">
+  <div class="card preview-card">
+    <div class="row-between"><h2>Preview</h2><div class="actions">
+      <a class="button small" href="${url}/preview.png?kind=overall&v=${stamp}" target="_blank">Overall</a>
+      <a class="button small" href="${url}/preview.png?kind=game&v=${stamp}" target="_blank">Game</a></div></div>
+    <img class="sheet-preview" src="${url}/preview.png?kind=overall&v=${stamp}" alt="Preview with sample teams">
+    <p class="muted small">Sample teams and numbers. Save to update the preview. Positions are in pixels on the ${template.width}×${template.height} image.</p>
+  </div>
+</section>
+<aside class="side wide-side"><form method="post" action="${url}" class="stack">
+  <section class="card"><h2>Rows</h2><label>Name<input name="name" maxlength="80" value="${h(template.name)}"></label>
+    <div class="grid-form pair">${n("rows_top", "First row top (y)", L.rows.top, 0.5)}${n("rows_height", "Row height", L.rows.height, 0.5)}
+    ${n("rows_step", "Row to row spacing", L.rows.step, 0.005)}${n("rows_perColumn", "Rows per column", L.rows.perColumn)}</div>
+    ${box("numberEmpty", "Number empty slots too", L.numberEmpty !== false)}</section>
+  ${L.columns.map(column).join("")}
+  <section class="card"><h2>Text</h2><div class="grid-form pair">${n("font_size", "Text size", L.font.size)}<label>Colour<input type="color" name="font_color" value="${h(L.font.color)}"></label></div>
+    ${box("font_uppercase", "Team names in capitals", L.font.uppercase !== false)}
+    <div class="grid-form pair">${box("logo_enabled", "Show team logos", L.logo?.enabled !== false)}${n("logo_size", "Logo size", L.logo?.size ?? 44)}</div></section>
+  <section class="card"><h2>Date</h2>${box("date_enabled", "Print the date", L.date?.enabled)}
+    <div class="grid-form pair">${n("date_x", "x", L.date?.x ?? 80)}${n("date_y", "y", L.date?.y ?? 1012)}${n("date_size", "Size", L.date?.size ?? 30)}</div></section>
+  <section class="card"><h2>Caption</h2>${box("caption_enabled", "Write a caption, e.g. the group name on the sign", L.caption?.enabled)}
+    <label>Text ({stage}, {group}, {game}; \\n for a new line)<input name="caption_text" maxlength="120" value="${h(L.caption?.text ?? "{group}")}"></label>
+    <div class="grid-form pair">${n("caption_x", "Centre x", L.caption?.x ?? 0)}${n("caption_y", "Centre y", L.caption?.y ?? 0)}${n("caption_size", "Size", L.caption?.size ?? 64)}${n("caption_rotation", "Tilt (degrees)", L.caption?.rotation ?? 0, 0.5)}
+    <label>Colour<input type="color" name="caption_color" value="${h(L.caption?.color ?? L.font.color)}"></label></div></section>
+  <button class="primary">Save &amp; update preview</button>
+</form></aside></div>`;
+    return layout({ title: template.name, user, guild, flash, crumbs: [[guild.name, base(guild)], ["Results sheets", `${base(guild)}/sheets`], [template.name]], nav: guildNav(guild, "sheets"), body });
 }
 
 // ---------- tournament: overview ----------
@@ -470,7 +541,30 @@ function standingsTable(standings, games) {
     return `<div class="scroll"><table class="compact">${head}${rows}</table></div>`;
 }
 
-export function stagePage({ ctx, t, stage }) {
+function sheetsCard(ctx, t, stage, templates) {
+    const url = base(ctx.guild, t);
+    const chosen = stage.sheet_template_id || t.sheet_template_id;
+    const groups = stage.groups.map(g => {
+        const played = [...new Set(g.standings.flatMap(r => Object.keys(r.byGame).map(Number)))].sort((a, b) => a - b);
+        const links = [`<a class="button small" target="_blank" href="${url}/groups/${g.id}/sheet.png?kind=overall">Overall</a>`,
+            ...played.map(n => `<a class="button small" target="_blank" href="${url}/groups/${g.id}/sheet.png?kind=game&amp;game=${n}">Game ${n}</a>`)].join("");
+        return `<tr><td>${groupDot(stage, g)}${h(groupLabel(stage, g))}</td><td><div class="actions">${g.resultCount ? links : `<span class="muted small">No results yet</span>`}</div></td>
+  <td>${g.resultCount ? `<form method="post" action="${url}/groups/${g.id}/sheets/post" class="inline-form">
+    <select name="which"><option value="all">All games + overall</option><option value="overall">Overall only</option>${played.map(n => `<option value="game:${n}">Game ${n}</option>`).join("")}</select>
+    <select name="target"><option value="results">Results channel</option><option value="group">Group channel</option></select>
+    <button class="small">Post</button></form>` : ""}</td></tr>`;
+    }).join("");
+    return `<section class="card">
+  <div class="row-between"><h2>Results sheets</h2>
+    <form method="post" action="${url}/stages/${stage.id}/sheet-template" class="inline-form">${templateSelect("template_id", templates, stage.sheet_template_id, t.sheet_template_id ? "Tournament default" : "Pick a template…")}<button class="small">Use for this stage</button></form>
+  </div>
+  ${chosen ? "" : `<p class="flash err">No template chosen yet. Upload one under <a href="${base(ctx.guild)}/sheets">Results sheets</a>, then pick it here.</p>`}
+  <p class="muted small">Open a sheet to download it, or post it to Discord. Game sheets show position, team, placement points, kills and total; the overall sheet adds wins.</p>
+  <div class="scroll"><table class="compact"><thead><tr><th>Group</th><th>Sheets</th><th>Post to Discord</th></tr></thead><tbody>${groups}</tbody></table></div>
+</section>`;
+}
+
+export function stagePage({ ctx, t, stage, templates = [] }) {
     const url = base(ctx.guild, t);
     const visibility = `<form method="post" action="${url}/stages/${stage.id}/visibility" class="inline-form">
   <select name="visibility">${Object.entries(VISIBILITY_LABELS).map(([v, label]) => `<option value="${v}"${v === stage.results_visibility ? " selected" : ""}>${h(label)}</option>`).join("")}</select>
@@ -489,6 +583,7 @@ export function stagePage({ ctx, t, stage }) {
     const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${stage.status === "active" ? `<a class="button" href="${url}/stages/${stage.id}/room">Room info</a><a class="button" href="${url}/stages/${stage.id}/checkin">Check-in${stage.checkin_status === "open" ? " (open)" : ""}</a>` : ""}${gamesForm}${visibility}${advance}</div></div>
 <p class="muted small">Visibility: <b>${h(VISIBILITY_LABELS[stage.results_visibility])}</b>. Public standings are posted to the results channel${t.results_channel_id ? "" : ` (none set yet: pick one in <a href="${url}/settings">Settings</a>)`} and update when you save results. Top ${h(stage.advance_per_group || "—")} per group${stage.wildcards ? ` + ${h(stage.wildcards)} wildcards` : ""} advance.</p>
 ${spaceCard(ctx, t, stage)}
+${sheetsCard(ctx, t, stage, templates)}
 ${groups}`;
     return tournamentLayout({ ctx, t, active: "groups", title: stage.name, crumb: [["Groups & results", `${url}/draw`], [stage.name]], body });
 }
@@ -792,7 +887,11 @@ function scheduleCard(guild, t) {
   </section>`;
 }
 
-export function settingsPage({ ctx, t, channels, roles }) {
+function templateSelect(name, templates, selected, empty) {
+    return `<select name="${name}"><option value="">${h(empty)}</option>${templates.map(tp => `<option value="${tp.id}"${tp.id === selected ? " selected" : ""}>${h(tp.name)}</option>`).join("")}</select>`;
+}
+
+export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
     const body = `<h1>Settings</h1>
 <div class="split">
 <section class="card grow"><h2>Tournament</h2>${settingsForm(ctx.guild, t)}</section>
@@ -804,6 +903,11 @@ export function settingsPage({ ctx, t, channels, roles }) {
     <form method="post" action="${base(ctx.guild, t)}/results-channel" class="stack">${channelSelect("channel_id", channels, t.results_channel_id)}<button>Save</button></form>
   </section>
   ${captainRoleCard(ctx.guild, t, roles)}
+  <section class="card">
+    <h2>Results sheet</h2>
+    <p class="muted small">The default sheet background for this tournament. Each stage can use its own (pick it on the stage page). Manage templates under <a href="${base(ctx.guild)}/sheets">Results sheets</a>.</p>
+    <form method="post" action="${base(ctx.guild, t)}/sheet-template" class="stack">${templateSelect("template_id", templates, t.sheet_template_id, "No default")}<button>Save</button></form>
+  </section>
 </aside></div>`;
     return tournamentLayout({ ctx, t, active: "settings", title: "Settings", body });
 }

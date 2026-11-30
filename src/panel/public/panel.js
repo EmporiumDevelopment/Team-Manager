@@ -7,6 +7,29 @@ document.addEventListener("submit", event => {
     if (message && !window.confirm(message)) event.preventDefault();
 });
 
+// Template upload: the file goes as the raw request body (no multipart parsing needed).
+document.addEventListener("submit", async event => {
+    const form = event.target;
+    if (!form.matches?.("[data-upload]")) return;
+    event.preventDefault();
+    const file = form.querySelector("input[type=file]").files[0];
+    const name = form.querySelector("input[name=name]").value;
+    const button = form.querySelector("button");
+    if (!file) return;
+    button.disabled = true;
+    button.textContent = "Uploading…";
+    try {
+        const response = await fetch(`${form.action}?name=${encodeURIComponent(name)}`, { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
+        const data = await response.json();
+        if (data.redirect) window.location.href = data.redirect;
+        else window.alert(data.error || "Upload failed.");
+    } catch {
+        window.alert("Upload failed.");
+    }
+    button.disabled = false;
+    button.textContent = "Upload";
+});
+
 // Copy buttons: <button data-copy="text">.
 document.addEventListener("click", event => {
     const button = event.target.closest?.("[data-copy]");

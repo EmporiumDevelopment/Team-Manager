@@ -29,6 +29,11 @@ import {
     closeCheckIn, extendCheckIn, getCheckInState, openCheckIn, replaceTeam, setCheckedIn, setCheckInAuto,
 } from "../services/tournament/checkin.js";
 import { postCheckInMessages } from "../tournament/checkin.js";
+import {
+    createTemplate, deleteTemplate, getTemplate, listTemplates, setStageTemplate, setTournamentTemplate, updateTemplate,
+} from "../services/tournament/sheets.js";
+import { imageSize, renderSheet } from "../tournament/sheetRender.js";
+import { buildSheet, postSheets } from "../tournament/sheetPost.js";
 import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
 import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams } from "../services/tournament/testMode.js";
 
@@ -168,6 +173,81 @@ export function guildRouter(client) {
         return { ok: "Ban lifted." };
     }));
 
+    // ---------- results sheet templates ----------
+
+    router.get("/sheets", async (req, res) => {
+        res.send(views.sheetsPage({ ...req.ctx, templates: await listTemplates(req.guild.id) }));
+    });
+
+    // The file is sent as the raw request body by panel.js (no multipart parsing needed).
+    router.post("/sheets/upload", express.raw({ type: () => true, limit: "11mb" }), async (req, res) => {
+        try {
+            const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+            let size;
+            try {
+                size = await imageSize(buffer);
+            } catch {
+                throw new TournamentError("That file isn't an image the bot can read.");
+            }
+            const id = await createTemplate(req.guild.id, req.query.name, buffer, size);
+            log(req, `🖼️ Results sheet template **${String(req.query.name).slice(0, 80)}** uploaded`);
+            res.json({ redirect: `${req.baseUrl}/sheets/${id}?ok=${encodeURIComponent("Uploaded. Line the rows up with your design, then save.")}` });
+        } catch (error) {
+            if (error instanceof TournamentError) return res.status(400).json({ error: error.message });
+            console.error("[panel] Template upload failed:", error);
+            res.status(500).json({ error: "Upload failed. The error has been logged." });
+        }
+    });
+
+    const SAMPLE = ["The Fighters", "New Opponent", "Eight8 Academy", "Noob Force", "Gottxtwynox", "Regen Esports", "Division", "Wild Esports", "Thunders",
+        "Bat Squad", "Epic E-Sport", "Team Kazama", "Zero Esport", "Sleepy Esports", "The 9 Aces", "BG Ghost Team", "Imortal Eclipse"];
+    const loadTemplate = async (req, res) => {
+        const template = await getTemplate(req.guild.id, req.params.templateId);
+        if (!template) res.status(404).send(views.messagePage("Not found", "Template not found.", { user: req.user }));
+        return template;
+    };
+
+    router.get("/sheets/:templateId", async (req, res) => {
+        const template = await loadTemplate(req, res);
+        if (template) res.send(views.sheetEditorPage({ ...req.ctx, template }));
+    });
+
+    router.get("/sheets/:templateId/preview.png", async (req, res) => {
+        const template = await loadTemplate(req, res);
+        if (!template) return;
+        const overall = req.query.kind !== "game";
+        const rows = SAMPLE.map((name, i) => ({ pos: i + 1, name, wins: i < 3 ? 1 : 0, place: Math.max(0, 16 - i), kills: 18 - (i % 7), total: 34 - i * 2 }));
+        const png = await renderSheet(template, rows, { showWins: overall, tokens: { stage: "Quarter finals", group: "Group C", game: "Game 1" } });
+        res.setHeader("Content-Type", "image/png");
+        res.setHeader("Cache-Control", "private, max-age=300");
+        res.send(png);
+    });
+
+    router.post("/sheets/:templateId", (req, res, next) => { req.backPath = `/sheets/${Number(req.params.templateId) || 0}`; next(); }, action(async req => {
+        const b = req.body;
+        const template = await getTemplate(req.guild.id, req.params.templateId);
+        if (!template) throw new TournamentError("Template not found.");
+        const columns = template.layout.columns.map((_, i) => Object.fromEntries(["pos", "logo", "name", "nameWidth", "wins", "place", "kills", "total"].map(f => [f, b[`c${i}_${f}`]])));
+        await updateTemplate(req.guild.id, template.id, {
+            name: b.name,
+            layout: {
+                rows: { top: b.rows_top, height: b.rows_height, step: b.rows_step, perColumn: b.rows_perColumn },
+                columns,
+                font: { size: b.font_size, color: b.font_color, uppercase: b.font_uppercase },
+                logo: { enabled: b.logo_enabled, size: b.logo_size },
+                numberEmpty: b.numberEmpty,
+                date: { enabled: b.date_enabled, x: b.date_x, y: b.date_y, size: b.date_size },
+                caption: { enabled: b.caption_enabled, text: b.caption_text, x: b.caption_x, y: b.caption_y, size: b.caption_size, rotation: b.caption_rotation, color: b.caption_color },
+            },
+        });
+        return { ok: "Layout saved." };
+    }));
+
+    router.post("/sheets/:templateId/delete", (req, res, next) => { req.backPath = "/sheets"; next(); }, action(async req => {
+        await deleteTemplate(req.guild.id, req.params.templateId);
+        return { redirect: `${req.baseUrl}/sheets`, ok: "Template deleted." };
+    }));
+
     // ---------- tournament ----------
 
     const tournament = express.Router({ mergeParams: true });
@@ -235,8 +315,8 @@ export function guildRouter(client) {
         res.send(views.requestsPage({ ctx: req.ctx, t: req.t, requests: req.requests, names }));
     });
 
-    tournament.get("/settings", (req, res) => {
-        res.send(views.settingsPage({ ctx: req.ctx, t: req.t, channels: textChannels(req.guild), roles: assignableRoles(req.guild) }));
+    tournament.get("/settings", async (req, res) => {
+        res.send(views.settingsPage({ ctx: req.ctx, t: req.t, channels: textChannels(req.guild), roles: assignableRoles(req.guild), templates: await listTemplates(req.guild.id) }));
     });
 
     tournament.get("/messages", (req, res) => {
@@ -410,7 +490,7 @@ export function guildRouter(client) {
 
     tournament.get("/stages/:stageId", async (req, res, next) => {
         try {
-            res.send(views.stagePage({ ctx: req.ctx, t: req.t, stage: await getStageStandings(req.t, req.params.stageId) }));
+            res.send(views.stagePage({ ctx: req.ctx, t: req.t, stage: await getStageStandings(req.t, req.params.stageId), templates: await listTemplates(req.guild.id) }));
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
             next(error);
@@ -418,6 +498,38 @@ export function guildRouter(client) {
     });
 
     const stageBack = (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}`; next(); };
+
+    // ---------- results sheets ----------
+
+    tournament.post("/sheet-template", action(async req => {
+        await setTournamentTemplate(req.t, Number(req.body.template_id) || null);
+        return { ok: "Default results sheet saved." };
+    }));
+
+    tournament.post("/stages/:stageId/sheet-template", (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}`; next(); }, action(async req => {
+        await setStageTemplate(req.t, req.params.stageId, Number(req.body.template_id) || null);
+        return { ok: "Results sheet for this stage saved." };
+    }));
+
+    tournament.get("/groups/:groupId/sheet.png", async (req, res, next) => {
+        try {
+            const kind = req.query.kind === "game" ? "game" : "overall";
+            const sheet = await buildSheet(req.t, req.params.groupId, kind, req.query.game);
+            res.setHeader("Content-Type", "image/png");
+            res.setHeader("Content-Disposition", `inline; filename="${sheet.filename}"`);
+            res.setHeader("Cache-Control", "no-store");
+            res.send(sheet.buffer);
+        } catch (error) {
+            if (error instanceof TournamentError) return res.status(400).send(views.messagePage("Can't make that sheet", error.message, { user: req.user }));
+            next(error);
+        }
+    });
+
+    tournament.post("/groups/:groupId/sheets/post", action(async req => {
+        const target = req.body.target === "group" ? "group" : "results";
+        const count = await postSheets(client, req.t, req.params.groupId, String(req.body.which ?? "all"), target, req.user.id);
+        return { ok: `Posted ${count} sheet${count === 1 ? "" : "s"}.` };
+    }));
 
     // ---------- room info ----------
 

@@ -356,3 +356,15 @@ details.team[open] > summary.team-row { border-bottom: 1px solid var(--line); }
 @media (max-width: 760px) { .team-meta { display: none; } }
 details.team { margin-bottom: .45rem; }
 details.team[open] { margin: .8rem 0; }
+
+/* results sheets */
+.template-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: .9rem; }
+.template-card { display: flex; flex-direction: column; text-decoration: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; transition: border-color .15s; }
+.template-card:hover { border-color: var(--line-strong); }
+.template-card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--raised); }
+.template-card > span { display: flex; justify-content: space-between; align-items: center; padding: .7rem .9rem; }
+.sheet-preview { width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); display: block; margin: .4rem 0 .8rem; }
+.wide-side { width: 420px; }
+fieldset.card { margin: 0 0 1rem; }
+fieldset.card legend { font-weight: 600; font-size: .95rem; padding: 0 .4rem; }
+input[type="color"] { height: 2.4rem; padding: .2rem; }
