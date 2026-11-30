@@ -1,5 +1,5 @@
 import { q, placeholders, withTransaction, TournamentError } from "./db.js";
-import { checkRoster } from "./rules.js";
+import { checkRoster, normalizeName } from "./rules.js";
 import { BLOCKED_MESSAGE, findBans, isApplicationBlocked } from "./bans.js";
 import { emit } from "./events.js";
 
@@ -59,6 +59,48 @@ export async function findTeamForUser(tournamentId, userId) {
         ORDER BY id DESC
     `, [tournamentId, userId, userId]);
     return rows[0] ? getTeam(tournamentId, rows[0].id) : null;
+}
+
+// Things worth a second look when verifying a team, found automatically:
+//  - another active team here has a player with the same in-game name but a different ID
+//  - a player ID played in an earlier tournament on this server under another name
+// Returns [{ playerId, text }].
+export async function rosterFlags(tournament, team) {
+    const flags = [];
+    const others = await q(null, `
+        SELECT p.ign, p.game_id, t.name FROM tournament_players p JOIN tournament_teams t ON t.id = p.team_id
+        WHERE p.tournament_id = ? AND t.id <> ? AND t.status IN ('pending', 'accepted', 'waitlisted')
+    `, [tournament.id, team.id]);
+    for (const player of team.players) {
+        const key = normalizeName(player.ign);
+        for (const other of others) {
+            if (other.game_id !== player.game_id && normalizeName(other.ign) === key) {
+                flags.push({ playerId: player.id, text: `"${player.ign}" is also on ${other.name} with a different player ID (${other.game_id}).` });
+            }
+        }
+    }
+    const ids = team.players.map(p => p.game_id);
+    if (ids.length) {
+        const history = await q(null, `
+            SELECT DISTINCT p.game_id, p.ign, tr.name AS tournament FROM tournament_players p
+            JOIN tournaments tr ON tr.id = p.tournament_id
+            WHERE tr.guild_id = ? AND tr.id <> ? AND p.game_id IN (${placeholders(ids)})
+        `, [tournament.guild_id, tournament.id, ...ids]);
+        for (const player of team.players) {
+            for (const past of history.filter(h => h.game_id === player.game_id)) {
+                if (normalizeName(past.ign) !== normalizeName(player.ign)) {
+                    flags.push({ playerId: player.id, text: `Player ID ${player.game_id} played in ${past.tournament} as "${past.ign}".` });
+                }
+            }
+        }
+    }
+    return flags;
+}
+
+// Next / previous team awaiting verification, oldest first.
+export async function verificationQueue(tournamentId) {
+    const rows = await q(null, "SELECT id FROM tournament_teams WHERE tournament_id = ? AND status = 'pending' ORDER BY registered_at, id", [tournamentId]);
+    return rows.map(r => r.id);
 }
 
 // This user's most recent denied application, used to pre-fill a new one.

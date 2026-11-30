@@ -353,8 +353,20 @@ export function teamsPage({ ctx, t, teams, tab, names, blocked }) {
     }).join("");
     const info = TEAM_TABS[tab];
     const list = teams.filter(team => info.statuses.includes(team.status));
+    const pending = teams.filter(team => team.status === "pending");
+    const bulk = tab === "pending" && pending.length && ["draft", "registration", "closed"].includes(t.status) ? `<section class="card">
+  <div class="row-between"><h2>Verify faster</h2><a class="button primary" href="${base(ctx.guild, t)}/verify">Open verification queue</a></div>
+  <p class="muted small">The queue shows one team at a time with copy buttons, a Midasbuy link, automatic warnings and keyboard shortcuts. Or tick teams you've already checked and accept them together (this marks all three checks as done).</p>
+  <form method="post" action="${base(ctx.guild, t)}/teams/bulk-accept" data-confirm="Accept the ticked teams and mark all their checks as done?">
+    <div class="scroll"><table class="compact"><thead><tr><th></th><th>Team</th><th>Players</th><th>Registered</th></tr></thead><tbody>
+    ${pending.map(team => `<tr><td><input type="checkbox" name="team_ids" value="${team.id}" aria-label="Select ${h(team.name)}"></td><td>${h(team.name)} <span class="muted">[${h(team.tag)}]</span></td><td>${team.players.length}</td><td class="muted">${fmtDate(team.registered_at)}</td></tr>`).join("")}
+    </tbody></table></div>
+    <button class="primary">Accept ticked teams</button>
+  </form>
+</section>` : "";
     const body = `<h1>Registrations</h1>
 <nav class="tabs">${tabs}</nav>
+${bulk}
 ${info.note ? `<p class="muted small">${h(info.note)}</p>` : ""}
 ${list.length ? list.map(team => teamCard(ctx.guild, t, team, names, blocked)).join("") : `<section class="card"><p class="muted">${h(info.empty)}</p></section>`}`;
     return tournamentLayout({ ctx, t, active: "teams", title: "Registrations", body });
@@ -517,8 +529,8 @@ export function checkinPage({ ctx, t, state }) {
     const url = `${base(ctx.guild, t)}/stages/${stage.id}/checkin`;
     const status = stage.checkin_status;
     const sendForm = `<form method="post" action="${url}/open" class="stack">
-    <label>Message (game times, dates, anything captains need)<textarea name="text" rows="7" maxlength="3000" required>${h(stage.checkin_text ?? "")}</textarea></label>
-    <div class="grid-form">
+    <label>Message (game times, dates, anything captains need)<textarea name="text" rows="7" maxlength="3000" required placeholder="e.g. Group stage, Saturday 7 Dec&#10;Game 1 at 19:00 (Erangel), game 2 at 19:40 (Miramar)&#10;Room details are posted here 10 minutes before each game.">${h(stage.checkin_text ?? "")}</textarea></label>
+    <div class="grid-form pair">
       <label>Check-in deadline (${h(zoneLabel())})<input type="datetime-local" name="deadline" value="${h(toInput(stage.checkin_deadline))}" required></label>
       <label>Replacement window (minutes)<input type="number" name="replacement_minutes" min="5" max="1440" value="${h(stage.checkin_replacement_minutes ?? 30)}"></label>
     </div>
@@ -570,6 +582,55 @@ ${groupCards}`;
     });
 }
 
+// ---------- tournament: verification queue ----------
+
+export const MIDASBUY_URL = "https://www.midasbuy.com/midasbuy/gb/buy/pubgm";
+
+export function verifyPage({ ctx, t, team, position, total, prevId, nextId, flags, names }) {
+    const url = `${base(ctx.guild, t)}/verify`;
+    if (!team) {
+        return tournamentLayout({ ctx, t, active: "teams", title: "Verification queue", crumb: [["Registrations", `${base(ctx.guild, t)}/teams`], ["Verification queue"]],
+            body: `<h1>Verification queue</h1><section class="card"><p>Nothing to verify: no team is awaiting verification.</p><a class="button" href="${base(ctx.guild, t)}/teams">Back to registrations</a></section>` });
+    }
+    const flagFor = id => flags.filter(f => f.playerId === id);
+    const rows = team.players.map((p, i) => `<tr>
+  <td>${i + 1}${i >= t.min_players ? ` <span class="muted small">sub</span>` : ""}</td>
+  <td>${h(p.ign)}${ignHasTag(p.ign, team.tag) ? ` <span class="tagged" title="Has the team tag">${icon("tag")}</span>` : ""}
+    ${flagFor(p.id).map(f => `<div class="flag">⚠ ${h(f.text)}</div>`).join("")}</td>
+  <td><code>${h(p.game_id)}</code> <button type="button" class="small" data-copy="${h(p.game_id)}">Copy ID</button></td>
+  <td>${p.discord_id ? h(names.get(p.discord_id) ?? p.discord_id) : `<span class="muted">—</span>`}</td>
+</tr>`).join("");
+    const check = (name, key, label, value) => `<label class="check big-check"><input type="checkbox" name="${name}" value="1"${value ? " checked" : ""}> <kbd>${key}</kbd> ${h(label)}</label>`;
+    const body = `<div class="row-between"><h1>${h(team.name)} <span class="muted">[${h(team.tag)}]</span></h1>
+  <div class="actions"><span class="muted small">${position} of ${total}</span>
+    ${prevId ? `<a class="button" id="prev" href="${url}?team=${prevId}"><kbd>K</kbd> Previous</a>` : ""}
+    ${nextId ? `<a class="button" id="next" href="${url}?team=${nextId}"><kbd>J</kbd> Next</a>` : ""}
+  </div></div>
+<div class="split" data-verify>
+<section class="card grow">
+  <div class="muted small">Captain ${h(names.get(team.captain_discord_id) ?? team.captain_discord_id)} · registered ${fmtDate(team.registered_at)}${team.vip ? " · VIP" : ""}</div>
+  ${flags.length ? `<p class="flash err">${flags.length} thing${flags.length === 1 ? "" : "s"} worth a second look, shown under the player.</p>` : ""}
+  <div class="scroll"><table class="compact"><thead><tr><th>#</th><th>In-game name</th><th>Player ID</th><th>Discord</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <p class="muted small">Check each player ID on <a href="${MIDASBUY_URL}" target="_blank" rel="noopener noreferrer">Midasbuy</a> (enter the ID; it shows the account name) and in game for level, emulator and bans.</p>
+</section>
+<aside class="side"><section class="card">
+  <form method="post" action="${base(ctx.guild, t)}/teams/${team.id}/review" class="stack">
+    <input type="hidden" name="next" value="queue">
+    ${check("level", "1", "Level 30+", team.check_level)}
+    ${check("emulator", "2", "No emulator", team.check_emulator)}
+    ${check("ingame_ban", "3", "Not banned in game", team.check_ingame_ban)}
+    <button name="action" value="accept" class="primary" id="accept"><kbd>A</kbd> Accept &amp; next</button>
+    <button name="action" value="save">Save checks</button>
+  </form>
+  <form method="post" action="${base(ctx.guild, t)}/teams/${team.id}/review" class="stack" data-confirm="Deny ${h(team.name)}?">
+    <input type="hidden" name="next" value="queue">
+    <input name="reason" id="deny-reason" placeholder="Reason (sent to the captain)" maxlength="500">
+    <button name="action" value="deny" class="danger"><kbd>D</kbd> Deny &amp; next</button>
+  </form>
+</section></aside></div>`;
+    return tournamentLayout({ ctx, t, active: "teams", title: "Verification queue", crumb: [["Registrations", `${base(ctx.guild, t)}/teams`], ["Verification queue"]], body });
+}
+
 // ---------- tournament: room info ----------
 
 export function roomPage({ ctx, t, stage, maps, groupId }) {
@@ -580,7 +641,7 @@ export function roomPage({ ctx, t, stage, maps, groupId }) {
   <p class="muted small">Sends the room details to the group's announcements channel and pings its captains. Only staff can see this page.</p>
   <form method="post" action="${url}" class="stack">
     <label>Group<select name="group_id" required>${groupOptions}</select></label>
-    <div class="grid-form">
+    <div class="grid-form pair">
       <label>Game<input type="number" name="game" min="1" max="20" value="1" required></label>
       <label>Map<select name="map"><option value="">—</option>${maps.map(m => `<option>${h(m)}</option>`).join("")}</select></label>
       <label>Room ID<input name="room_id" maxlength="30" required autocomplete="off"></label>

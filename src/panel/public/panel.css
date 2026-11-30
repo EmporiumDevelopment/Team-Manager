@@ -321,3 +321,11 @@ details.more > summary { margin: .9rem 0 0; font-size: .8rem; }
 .dot-15 { background: #6366F1; }
 .dot-16 { background: #3F3F46; }
 .dot-17 { background: #9CA3AF; }
+
+/* verification queue */
+kbd { font: 600 .7rem/1 var(--mono); padding: .18rem .38rem; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--raised); color: var(--muted); }
+.primary kbd { background: rgba(0, 0, 0, .08); border-color: rgba(0, 0, 0, .2); color: #3a3a38; }
+.big-check { font-size: .95rem; padding: .35rem 0; }
+.flag { color: var(--yellow); font-size: .8rem; margin-top: .25rem; }
+.side .card form + form { margin-top: 1.4rem; padding-top: 1.2rem; border-top: 1px solid var(--line); }
+.grid-form.pair label:first-child { grid-column: auto; }

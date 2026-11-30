@@ -7,6 +7,36 @@ document.addEventListener("submit", event => {
     if (message && !window.confirm(message)) event.preventDefault();
 });
 
+// Copy buttons: <button data-copy="text">.
+document.addEventListener("click", event => {
+    const button = event.target.closest?.("[data-copy]");
+    if (!button) return;
+    navigator.clipboard?.writeText(button.dataset.copy).then(() => {
+        const label = button.textContent;
+        button.textContent = "Copied";
+        setTimeout(() => { button.textContent = label; }, 1200);
+    });
+});
+
+// Verification queue shortcuts: 1/2/3 tick the checks, A accepts, D jumps to the deny
+// reason, J/K move to the next / previous team. Ignored while typing in a field.
+if (document.querySelector("[data-verify]")) {
+    document.addEventListener("keydown", event => {
+        if (event.ctrlKey || event.metaKey || event.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? "")) return;
+        const key = event.key.toLowerCase();
+        const boxes = { 1: "level", 2: "emulator", 3: "ingame_ban" };
+        if (boxes[key]) {
+            const box = document.querySelector(`input[name="${boxes[key]}"]`);
+            if (box) box.checked = !box.checked;
+        } else if (key === "a") document.getElementById("accept")?.click();
+        else if (key === "d") { event.preventDefault(); document.getElementById("deny-reason")?.focus(); }
+        else if (key === "j") document.getElementById("next")?.click();
+        else if (key === "k") document.getElementById("prev")?.click();
+        else return;
+        event.preventDefault();
+    });
+}
+
 // Results grid: live totals per team while typing (placement points + kills).
 const table = document.querySelector("table.results[data-points]");
 if (table) {

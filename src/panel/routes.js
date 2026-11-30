@@ -11,7 +11,8 @@ import { fromInput } from "./time.js";
 import { MESSAGE_KINDS } from "../services/tournament/presets.js";
 import { roleProblem } from "../tournament/captainRoles.js";
 import {
-    acceptTeam, deleteTeam, fillSlots, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, setChecks, setVip,
+    acceptTeam, deleteTeam, fillSlots, getTeam, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, rosterFlags, setChecks, setVip,
+    verificationQueue,
 } from "../services/tournament/teams.js";
 import { advanceStage, drawGroups, getStructure, previewDraw, setStageGames } from "../services/tournament/draw.js";
 import { getGroupDetail, getStageStandings, saveGroupResults, setVisibility, VISIBILITY_LABELS } from "../services/tournament/results.js";
@@ -199,6 +200,35 @@ export function guildRouter(client) {
         res.send(views.teamsPage({ ctx: req.ctx, t: req.t, teams, tab, names, blocked: new Set(blocks.map(b => b.discord_id)) }));
     });
 
+    tournament.get("/verify", async (req, res) => {
+        const queue = await verificationQueue(req.t.id);
+        const wanted = Number(req.query.team);
+        const teamId = queue.includes(wanted) ? wanted : queue[0];
+        const team = teamId ? await getTeam(req.t.id, teamId) : null;
+        const index = queue.indexOf(teamId);
+        const flags = team ? await rosterFlags(req.t, team) : [];
+        const names = team ? await memberNames(req.guild, [team.captain_discord_id, ...team.players.map(p => p.discord_id)]) : new Map();
+        res.send(views.verifyPage({
+            ctx: req.ctx, t: req.t, team, position: index + 1, total: queue.length,
+            prevId: index > 0 ? queue[index - 1] : null, nextId: index >= 0 && index < queue.length - 1 ? queue[index + 1] : null, flags, names,
+        }));
+    });
+
+    tournament.post("/teams/bulk-accept", action(async req => {
+        const ids = [].concat(req.body.team_ids ?? []).map(Number).filter(Boolean);
+        if (!ids.length) throw new TournamentError("Tick at least one team.");
+        let accepted = 0, waitlisted = 0;
+        for (const id of ids) {
+            const team = await requireTeam(req.t.id, id);
+            if (team.status !== "pending") continue;
+            await setChecks(req.t, team.id, { level: 1, emulator: 1, ingameBan: 1 });
+            const updated = await acceptTeam(req.t, team.id, req.user.id);
+            if (updated.status === "accepted") accepted++; else waitlisted++;
+        }
+        log(req, `✅ ${accepted + waitlisted} teams accepted in bulk for **${req.t.name}**`);
+        return { ok: `Accepted ${accepted}${waitlisted ? `; ${waitlisted} went on the waitlist (tournament full)` : ""}.` };
+    }));
+
     tournament.get("/requests", async (req, res) => {
         const names = await memberNames(req.guild, req.requests.flatMap(r => [r.requested_by, r.roster.captainId, ...r.roster.players.map(p => p.discordId)]));
         res.send(views.requestsPage({ ctx: req.ctx, t: req.t, requests: req.requests, names }));
@@ -322,16 +352,17 @@ export function guildRouter(client) {
         if (choice === "save" || choice === "accept") {
             await setChecks(req.t, team.id, { level: req.body.level, emulator: req.body.emulator, ingameBan: req.body.ingame_ban });
         }
-        if (choice === "save") return { ok: `Checks saved for ${team.name}.` };
+        const queue = req.body.next === "queue" ? `${req.baseUrl}/verify` : undefined;
+        if (choice === "save") return { ok: `Checks saved for ${team.name}.`, redirect: queue ? `${queue}?team=${team.id}` : undefined };
         if (choice === "accept") {
             const updated = await acceptTeam(req.t, team.id, req.user.id);
             log(req, `✅ **${team.name}** ${updated.status === "accepted" ? "accepted into" : "waitlisted for"} **${req.t.name}**`);
-            return { ok: `${team.name} ${updated.status === "accepted" ? "accepted" : "verified and put on the waitlist (tournament is full)"}.` };
+            return { ok: `${team.name} ${updated.status === "accepted" ? "accepted" : "verified and put on the waitlist (tournament is full)"}.`, redirect: queue };
         }
         if (choice === "deny") {
             await removeTeam(req.t, team.id, { status: "denied", reason: req.body.reason, actorId: req.user.id });
             log(req, `❌ **${team.name}** denied/removed from **${req.t.name}**${req.body.reason ? `: ${req.body.reason}` : ""}`);
-            return { ok: `${team.name} denied.` };
+            return { ok: `${team.name} denied.`, redirect: queue };
         }
         throw new TournamentError("Unknown action.");
     }));
