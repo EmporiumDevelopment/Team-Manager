@@ -1,4 +1,5 @@
 import { q, TournamentError } from "./db.js";
+import { emit } from "./events.js";
 
 // Tournament records and their lifecycle:
 //   draft -> registration (sign-ups + roster edits open) -> closed -> in_progress -> completed
@@ -119,7 +120,32 @@ export async function setStatus(t, action) {
         throw new TournamentError(`Can't ${action} a tournament that is "${STATUS_LABELS[t.status]}".`);
     }
     await q(null, "UPDATE tournaments SET status = ? WHERE id = ?", [rule.to, t.id]);
-    return { ...t, status: rule.to };
+    const updated = { ...t, status: rule.to };
+    emit("changed", { tournament: updated });
+    return updated;
+}
+
+// Captain role given to accepted teams' captains (null = none). The Discord side
+// moves existing grants over when this changes (see tournament/captainRoles.js).
+export async function setCaptainRole(t, roleId) {
+    await q(null, "UPDATE tournaments SET captain_role_id = ? WHERE id = ?", [roleId || null, t.id]);
+    const updated = { ...t, captain_role_id: roleId || null };
+    emit("captainRole", { tournament: updated });
+    return updated;
+}
+
+// ---------- server-wide tournament settings ----------
+
+export async function getTournamentLogChannel(guildId) {
+    const rows = await q(null, "SELECT log_channel_id FROM tournament_guild_settings WHERE guild_id = ?", [guildId]);
+    return rows[0]?.log_channel_id ?? null;
+}
+
+export async function setTournamentLogChannel(guildId, channelId) {
+    await q(null, `
+        INSERT INTO tournament_guild_settings (guild_id, log_channel_id) VALUES (?, ?)
+        ON DUPLICATE KEY UPDATE log_channel_id = VALUES(log_channel_id)
+    `, [guildId, channelId || null]);
 }
 
 export async function setChannels(tournamentId, fields) {

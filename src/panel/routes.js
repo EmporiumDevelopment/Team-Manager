@@ -3,8 +3,10 @@ import { ChannelType } from "discord.js";
 import * as views from "./views.js";
 import { TournamentError } from "../services/tournament/db.js";
 import {
-    createTournament, listTournaments, requireTournament, setChannels, setStatus, teamCounts, updateSettings,
+    createTournament, getTournamentLogChannel, listTournaments, requireTournament, setCaptainRole, setChannels, setStatus,
+    setTournamentLogChannel, teamCounts, updateSettings,
 } from "../services/tournament/tournaments.js";
+import { roleProblem } from "../tournament/captainRoles.js";
 import {
     acceptTeam, deleteTeam, fillSlots, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, setChecks, setVip,
 } from "../services/tournament/teams.js";
@@ -14,7 +16,7 @@ import {
     addBan, blockApplicant, listApplicationBlocks, listBans, removeBan, unblockApplicant,
 } from "../services/tournament/bans.js";
 import { PostError, postSignupMessage, refreshSignupMessage, republishAll } from "../tournament/discord.js";
-import { sendLogEmbed } from "../utils/logger.js";
+import { sendTournamentLog } from "../tournament/log.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
 // req.guilds (servers where the user holds the bot manager role); guild routes refuse
@@ -50,6 +52,15 @@ async function memberNames(guild, ids) {
     return names;
 }
 
+// Roles an admin could pick as the captain role, highest first, flagged when the bot
+// can't hand them out.
+function assignableRoles(guild) {
+    return [...guild.roles.cache.values()]
+        .filter(r => r.id !== guild.id && !r.managed)
+        .sort((a, b) => b.position - a.position)
+        .map(r => ({ id: r.id, name: r.name, problem: roleProblem(guild, r) }));
+}
+
 function textChannels(guild) {
     return [...guild.channels.cache.values()]
         .filter(c => c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement)
@@ -59,7 +70,7 @@ function textChannels(guild) {
 
 export function guildRouter(client) {
     const router = express.Router({ mergeParams: true });
-    const log = (req, text) => sendLogEmbed(req.guild.id, `🖥️ ${text} (<@${req.user.id}> on the panel)`);
+    const log = (req, text) => sendTournamentLog(client, req.guild.id, `🖥️ ${text} (<@${req.user.id}> on the panel)`);
 
     router.use((req, res, next) => {
         const allowed = req.guilds.some(g => g.id === req.params.guildId);
@@ -72,8 +83,21 @@ export function guildRouter(client) {
     // ---------- server home & bans ----------
 
     router.get("/", async (req, res) => {
-        res.send(views.guildHomePage({ ...req.ctx, tournaments: await listTournaments(req.guild.id) }));
+        const [tournaments, logChannelId] = await Promise.all([listTournaments(req.guild.id), getTournamentLogChannel(req.guild.id)]);
+        res.send(views.guildHomePage({ ...req.ctx, tournaments, logChannelId, channels: textChannels(req.guild) }));
     });
+
+    router.post("/settings/logs", action(async req => {
+        const channelId = String(req.body.channel_id ?? "");
+        if (channelId && !textChannels(req.guild).some(c => c.id === channelId)) throw new TournamentError("Pick a text channel in this server.");
+        if (channelId) {
+            const perms = req.guild.channels.cache.get(channelId)?.permissionsFor(req.guild.members.me);
+            if (!perms?.has(["ViewChannel", "SendMessages", "EmbedLinks"])) throw new TournamentError("The bot can't post there (needs View Channel, Send Messages, Embed Links).");
+        }
+        await setTournamentLogChannel(req.guild.id, channelId || null);
+        if (channelId) log(req, "📋 Tournament logs will be posted here");
+        return { ok: channelId ? "Tournament logs channel saved." : "Tournament logs now go to the general bot logs." };
+    }));
 
     router.post("/tournaments", action(async req => {
         const t = await createTournament(req.guild.id, req.body, req.user.id);
@@ -134,8 +158,21 @@ export function guildRouter(client) {
             ...requests.flatMap(r => [r.requested_by, r.roster.captainId, ...r.roster.players.map(p => p.discordId)]),
         ];
         const names = await memberNames(req.guild, ids);
-        res.send(views.tournamentPage({ ...req.ctx, t: req.t, counts, teams, requests, channels: textChannels(req.guild), names, blocked }));
+        res.send(views.tournamentPage({
+            ...req.ctx, t: req.t, counts, teams, requests, channels: textChannels(req.guild), roles: assignableRoles(req.guild), names, blocked,
+        }));
     });
+
+    tournament.post("/captain-role", action(async req => {
+        const roleId = String(req.body.role_id ?? "");
+        if (roleId) {
+            const problem = roleProblem(req.guild, req.guild.roles.cache.get(roleId));
+            if (problem) throw new TournamentError(problem);
+        }
+        await setCaptainRole(req.t, roleId || null);
+        log(req, roleId ? `🎖️ Captain role for **${req.t.name}** set to <@&${roleId}>` : `🎖️ Captain role for **${req.t.name}** turned off`);
+        return { ok: roleId ? "Captain role saved. Accepted captains are getting it now." : "Captain role turned off and removed from captains." };
+    }));
 
     tournament.post("/teams/:teamId/block", action(async req => {
         const team = await requireTeam(req.t.id, req.params.teamId);

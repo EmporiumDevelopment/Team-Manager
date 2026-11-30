@@ -118,6 +118,24 @@ const TABLES = [
         PRIMARY KEY (guild_id, discord_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // Server-wide tournament settings.
+    `CREATE TABLE IF NOT EXISTS tournament_guild_settings (
+        guild_id VARCHAR(30) PRIMARY KEY,
+        log_channel_id VARCHAR(30) DEFAULT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // Who the bot gave a tournament's captain role to, so it only ever removes the
+    // role from people it gave it to (the role may have other members too).
+    `CREATE TABLE IF NOT EXISTS tournament_captain_grants (
+        tournament_id INT NOT NULL,
+        team_id INT NOT NULL,
+        discord_id VARCHAR(30) NOT NULL,
+        role_id VARCHAR(30) NOT NULL,
+        granted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (tournament_id, team_id),
+        INDEX idx_grants_member (discord_id, role_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // Stages are planned when groups are drawn: e.g. Group stage -> Semi-finals -> Finals.
     // The top advance_per_group of each group go through, plus `wildcards` best of the rest.
     `CREATE TABLE IF NOT EXISTS tournament_stages (
@@ -159,8 +177,24 @@ const TABLES = [
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
+// Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS doesn't touch
+// existing tables, so these are added when missing (works on MySQL and MariaDB).
+const COLUMNS = [
+    ["tournaments", "captain_role_id", "VARCHAR(30) DEFAULT NULL"],
+];
+
+async function ensureColumn(db, table, column, definition) {
+    const [rows] = await db.execute(`
+        SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+    `, [table, column]);
+    if (!rows.length) await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
 export async function ensureTournamentSchema(db) {
     for (const sql of TABLES) {
         await db.execute(sql);
+    }
+    for (const [table, column, definition] of COLUMNS) {
+        await ensureColumn(db, table, column, definition);
     }
 }

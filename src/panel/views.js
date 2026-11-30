@@ -61,7 +61,16 @@ export function guildsPage({ user, guilds, flash }) {
 
 // ---------- server home ----------
 
-export function guildHomePage({ user, guild, flash, tournaments }) {
+export function guildHomePage({ user, guild, flash, tournaments, logChannelId, channels }) {
+    const logOptions = channels.map(c => `<option value="${h(c.id)}"${c.id === logChannelId ? " selected" : ""}>#${h(c.name)}</option>`).join("");
+    const logsCard = `<section class="card side">
+  <h2>Tournament logs</h2>
+  <p class="muted small">Registrations, reviews, draws, results, bans and captain roles are logged here instead of the general bot logs.</p>
+  <form method="post" action="/g/${h(guild.id)}/settings/logs" class="stack">
+    <select name="channel_id"><option value="">Use the general bot logs</option>${logOptions}</select>
+    <button>Save</button>
+  </form>
+</section>`;
     const rows = tournaments.map(t => `<tr>
   <td><a href="${base(guild, t)}">${h(t.name)}</a></td>
   <td>${badge(STATUS_LABELS[t.status], t.status)}</td>
@@ -86,7 +95,8 @@ export function guildHomePage({ user, guild, flash, tournaments }) {
     <button class="primary">Create</button>
   </form>
   <p class="muted small">More settings are on the tournament page. You can also use <code>/tournament create</code>.</p>
-</section></div>`,
+</section></div>
+<div class="split">${logsCard}</div>`,
     });
 }
 
@@ -200,7 +210,22 @@ function requestCard(guild, t, request, names) {
 </article>`;
 }
 
-export function tournamentPage({ user, guild, flash, t, counts, teams, requests, channels, names, blocked }) {
+function captainRoleCard(guild, t, roles) {
+    const current = roles.find(r => r.id === t.captain_role_id);
+    const options = roles.map(r => `<option value="${h(r.id)}"${r.id === t.captain_role_id ? " selected" : ""}${r.problem && r.id !== t.captain_role_id ? " disabled" : ""}>@${h(r.name)}${r.problem ? " (bot can't assign)" : ""}</option>`).join("");
+    return `<section class="card">
+    <h2>Captain role</h2>
+    <p class="muted small">Given to each accepted team's captain and removed when the team leaves or the tournament ends. Only people the bot gave it to lose it.</p>
+    ${current?.problem ? `<p class="flash err">${h(current.problem)}</p>` : ""}
+    <form method="post" action="${base(guild, t)}/captain-role" class="stack">
+      <select name="role_id"><option value="">No captain role</option>${options}</select>
+      <button>Save</button>
+    </form>
+    <p class="muted small">Roles marked "bot can't assign" are above the bot's own role or need Manage Roles.</p>
+  </section>`;
+}
+
+export function tournamentPage({ user, guild, flash, t, counts, teams, requests, channels, roles, names, blocked }) {
     const card = team => teamCard(guild, t, team, names, blocked);
     const section = (status, title) => {
         const list = teams.filter(team => team.status === status);
@@ -240,6 +265,7 @@ export function tournamentPage({ user, guild, flash, t, counts, teams, requests,
     <p class="muted small">Public standings are posted here.</p>
     <form method="post" action="${base(guild, t)}/results-channel" class="stack">${channelSelect("channel_id", channels, t.results_channel_id)}<button>Save</button></form>
   </section>
+  ${captainRoleCard(guild, t, roles)}
   <section class="card"><h2>Settings</h2>${settingsForm(guild, t)}</section>
 </aside></div>`,
     });

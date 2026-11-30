@@ -3,6 +3,7 @@ import { tournamentEvents } from "../services/tournament/events.js";
 import { getTournament, setChannels, teamCounts, STATUS_LABELS } from "../services/tournament/tournaments.js";
 import { getStageStandings, setGroupMessage } from "../services/tournament/results.js";
 import { getStructure } from "../services/tournament/draw.js";
+import { syncAllCaptainRoles, syncTeamCaptainRole } from "./captainRoles.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
 // published standings. Reacts to service events (services/tournament/events.js), so
@@ -157,8 +158,24 @@ export function attachTournamentDiscord(client) {
         }, 1500));
     };
 
+    // Captain role changes run one at a time per tournament so quick accepts can't race.
+    const roleQueues = new Map();
+    const queueRoles = (tournamentId, fn) => {
+        const next = (roleQueues.get(tournamentId) ?? Promise.resolve())
+            .then(fn)
+            .catch(error => console.error(`[tournament] Captain role sync failed for tournament ${tournamentId}:`, error));
+        roleQueues.set(tournamentId, next);
+    };
+
     tournamentEvents.on("changed", ({ tournament }) => {
         debounce(`signup:${tournament.id}`, () => refreshSignupMessage(client, tournament.id, tournament.guild_id));
+        if (["completed", "cancelled"].includes(tournament.status)) {
+            queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
+        }
+    });
+
+    tournamentEvents.on("captainRole", ({ tournament }) => {
+        queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
     });
 
     tournamentEvents.on("results", ({ tournament, stageId }) => {
@@ -169,12 +186,15 @@ export function attachTournamentDiscord(client) {
     });
 
     tournamentEvents.on("team", ({ tournament, team, status, reason }) => {
+        queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
         const text = STATUS_DMS[status]?.(team, tournament);
         if (!text) return;
         dmCaptain(client, team, reason ? `${text}\n> ${reason}` : text).catch(() => {});
     });
 
     tournamentEvents.on("request", ({ tournament, team, approved }) => {
+        // An approved edit can change the captain: move the role with it.
+        if (approved) queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
         dmCaptain(client, team, approved
             ? `✅ Your roster change for **${team.name}** in **${tournament.name}** was approved.`
             : `❌ Your roster change for **${team.name}** in **${tournament.name}** was denied. Your previous roster still stands.`,

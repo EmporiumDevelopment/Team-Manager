@@ -8,6 +8,7 @@ import { EventEmitter } from "events";
 //   "request"  { tournament, team, approved }          a roster edit was reviewed
 //   "changed"  { tournament }                          counts/status changed: refresh sign-up message
 //   "results"  { tournament, stageId }                 results or visibility changed
+//   "captainRole" { tournament }                       captain role setting changed: move grants
 export const tournamentEvents = new EventEmitter();
 
 export function emit(name, payload) {

@@ -9,7 +9,7 @@ import {
 import { BLOCKED_MESSAGE, isApplicationBlocked } from "../services/tournament/bans.js";
 import { ignHasTag, LIMITS } from "../services/tournament/rules.js";
 import { TournamentError } from "../services/tournament/db.js";
-import { sendLogEmbed } from "../utils/logger.js";
+import { sendTournamentLog } from "./log.js";
 import { SIGNUP_PREFIX } from "./discord.js";
 
 // Captain-facing sign-up wizard, opened from the tournament's sign-up message.
@@ -246,7 +246,7 @@ async function handleComponent(interaction, t, action) {
             });
         }
         await removeTeam(t, team.id, { status: "withdrawn", reason: "Withdrawn by the captain.", actorId: interaction.user.id });
-        sendLogEmbed(t.guild_id, `🚪 **${team.name}** withdrew from **${t.name}** (<@${interaction.user.id}>).`);
+        sendTournamentLog(interaction.client, t.guild_id, `🚪 **${team.name}** withdrew from **${t.name}** (<@${interaction.user.id}>).`);
         return show(interaction, done(`**${team.name}** has been withdrawn from **${t.name}**.`));
     }
 
@@ -324,7 +324,7 @@ async function submit(interaction, t, draft) {
             return interaction.update(draftView(t, draft));
         }
         drafts.delete(draftKey(interaction, t.id));
-        sendLogEmbed(t.guild_id, `📝 **${result.team.name}** [${result.team.tag}] registered for **${t.name}** (<@${interaction.user.id}>). Awaiting verification on the panel.`);
+        sendTournamentLog(interaction.client, t.guild_id, `📝 **${result.team.name}** [${result.team.tag}] registered for **${t.name}** (<@${interaction.user.id}>). Awaiting verification on the panel.`);
         return interaction.update(done(`✅ **${result.team.name}** is registered for **${t.name}**!\nAn admin will verify your team (level 30+, no emulator, no bans). You'll get a DM when it's accepted. Use **My team** to check or edit it.`));
     }
 
@@ -338,6 +338,6 @@ async function submit(interaction, t, draft) {
     }
     drafts.delete(draftKey(interaction, t.id));
     if (result.applied) return interaction.update(done(`✅ Roster for **${draft.roster.name}** updated. An admin will verify it.`));
-    sendLogEmbed(t.guild_id, `✏️ **${team.name}** requested a roster change in **${t.name}**. Review it on the panel.`);
+    sendTournamentLog(interaction.client, t.guild_id, `✏️ **${team.name}** requested a roster change in **${t.name}**. Review it on the panel.`);
     return interaction.update(done("📨 Roster change sent to the admins. You'll get a DM once it's approved or denied; until then your current roster stands."));
 }
