@@ -22,7 +22,7 @@ import {
 import {
     PostError, deleteTournamentMessages, removeScheduleMessage, postSignupMessage, postTournamentMessage, refreshSignupMessage, refreshTournamentMessage, republishAll,
 } from "../tournament/discord.js";
-import { sendTournamentLog } from "../tournament/log.js";
+import { sendTournamentLog, logChannelProblem } from "../tournament/log.js";
 import { buildStageSpaces, deleteAllSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
 import { clearCaptainRoles } from "../tournament/captainRoles.js";
 import {
@@ -187,7 +187,8 @@ export function guildRouter(client) {
     });
 
     router.get("/settings", async (req, res) => {
-        res.send(views.guildSettingsPage({ ...req.ctx, logChannelId: await getTournamentLogChannel(req.guild.id), channels: textChannels(req.guild) }));
+        const logChannelId = await getTournamentLogChannel(req.guild.id);
+        res.send(views.guildSettingsPage({ ...req.ctx, logChannelId, logProblem: logChannelProblem(req.guild, logChannelId), channels: textChannels(req.guild) }));
     });
 
     router.post("/settings/logs", (req, res, next) => { req.backPath = "/settings"; next(); }, action(async req => {

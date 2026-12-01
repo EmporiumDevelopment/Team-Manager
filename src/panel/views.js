@@ -165,7 +165,7 @@ export function guildHomePage({ user, guild, flash, tournaments }) {
     });
 }
 
-export function guildSettingsPage({ user, guild, flash, logChannelId, channels }) {
+export function guildSettingsPage({ user, guild, flash, logChannelId, logProblem = null, channels }) {
     return layout({
         title: "Settings", user, guild, flash,
         crumbs: [[guild.name, base(guild)], ["Settings"]],
@@ -174,6 +174,7 @@ export function guildSettingsPage({ user, guild, flash, logChannelId, channels }
 <section class="card narrow-left">
   <h2>Tournament logs</h2>
   <p class="muted small">Registrations, reviews, roster changes, draws, results, bans, blocks and captain roles are logged here instead of the general bot logs.</p>
+  ${logProblem ? `<p class="flash err">${h(logProblem)}</p>` : ""}
   <form method="post" action="/g/${h(guild.id)}/settings/logs" class="stack">
     ${channelSelect("channel_id", channels, logChannelId, { required: false, empty: "Use the general bot logs" })}
     <button>Save</button>
@@ -382,6 +383,7 @@ export function vipPage({ ctx, t, stages, tickets, names, channels, categories, 
     const select = (name, items, selected, empty, prefix = "") => `<select name="${name}"><option value="">${h(empty)}</option>${items.map(i => `<option value="${h(i.id)}"${i.id === selected ? " selected" : ""}>${prefix}${h(i.name)}</option>`).join("")}</select>`;
     const body = `<h1>VIP slots</h1>
 <p class="muted small">Players press <b>Buy VIP slot</b> on the VIP message to open a private ticket. Only the next stage to be drawn is on sale, and tickets stop opening once its places are taken (open tickets hold a place). Staff press <b>Mark paid</b> in the ticket: in the first stage the team skips the waitlist; in a later stage it goes straight into that stage when it's drawn.</p>
+${stages.some(s => s.onSale) ? "" : `<p class="flash err">Nothing is on sale right now${t.status === "draft" ? ": the group stage goes on sale when registration opens" : ["completed", "cancelled"].includes(t.status) ? ": the tournament is over" : ""}. The VIP message says so too.</p>`}
 <div class="split">
 <div class="grow">
   <section class="card"><h2>Prices and places</h2>
@@ -1220,7 +1222,7 @@ export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
     <h2>Discord channels</h2>
     <p class="muted small">${t.discord_category_id && ctx.guild.channels.cache.has(t.discord_category_id)
         ? `The tournament's channels are in the <b>${h(ctx.guild.channels.cache.get(t.discord_category_id).name)}</b> category. Creating again only adds channels that are missing.`
-        : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs, plus a private VIP tickets category."}</p>
+        : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs, plus a private VIP tickets category. While the tournament is a draft only the bot manager role sees them; they open to everyone (read-only) when registration opens."}</p>
     <form method="post" action="${base(ctx.guild, t)}/channels"><button>Create channels</button></form>
   </section>
   ${scheduleCard(ctx.guild, t)}

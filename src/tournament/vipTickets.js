@@ -25,6 +25,14 @@ export function isVipInteraction(customId) {
     return customId.startsWith(`${PREFIX}:`);
 }
 
+// Why nothing is on sale: before registration opens there are no teams to buy for;
+// between stages the next stage is on sale once the current one is drawn.
+export function notOnSaleText(t) {
+    if (t.status === "draft") return "VIP slots go on sale when registration opens.";
+    if (["completed", "cancelled"].includes(t.status)) return "VIP sales are over.";
+    return "No VIP slots are on sale right now.";
+}
+
 export async function vipMessage(t) {
     const stages = await getVipStages(t);
     const sale = stages.find(s => s.onSale && s.places > 0);
@@ -39,12 +47,12 @@ export async function vipMessage(t) {
             ? "A VIP team skips the waitlist and is sure of a place."
             : `A VIP team goes straight into ${sale.name}, without qualifying.`);
     } else {
-        lines.push("No VIP slots are on sale right now.");
+        lines.push(notOnSaleText(t));
     }
     lines.push("", "Press **Buy VIP slot** to open a ticket with the staff. You need a registered team; payment details are in your ticket. First come, first served.");
     const embed = new EmbedBuilder().setColor(COLOUR).setTitle(`⭐ VIP slots · ${t.name}`.slice(0, 256)).setDescription(lines.join("\n"));
     const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`${PREFIX}:buy:${t.id}`).setLabel(sale && sale.left > 0 ? "Buy VIP slot" : "Sold out").setEmoji("⭐")
+        new ButtonBuilder().setCustomId(`${PREFIX}:buy:${t.id}`).setLabel(!sale ? "Not on sale" : sale.left > 0 ? "Buy VIP slot" : "Sold out").setEmoji("⭐")
             .setStyle(ButtonStyle.Success).setDisabled(!sale || sale.left <= 0),
     );
     return { embeds: [embed], components: [row] };

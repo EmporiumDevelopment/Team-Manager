@@ -4,7 +4,9 @@ import { getManagerRoleId } from "../services/botManager.js";
 import { spaceProblem } from "./groupSpaces.js";
 import { addNotice } from "../services/tournament/notices.js";
 
-// A tournament's own Discord category, made when it's created (or later from Settings):
+// A tournament's own Discord category, made when it's created (or later from Settings).
+// While the tournament is a draft everything in it is staff-only (bot manager role);
+// when registration opens the public channels become readable by everyone:
 //   announcements, information, schedule, results, rules, registration and vip, which
 //   everyone reads and only the bot and staff write in; captain-chat for the captain
 //   role; tournament-logs for staff, unless the server already has a logs channel; and
@@ -28,9 +30,13 @@ const LAYOUT = [
 const BOT = [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ReadMessageHistory, P.ManageMessages, P.MentionEveryone];
 const STAFF = [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.EmbedLinks, P.AttachFiles];
 
-function overwrites(guild, access, { managerRoleId, captainRoleId }) {
+// A draft tournament is being set up: its public channels are staff-only until
+// registration opens.
+const isPrivate = t => t.status === "draft";
+
+function overwrites(guild, access, { managerRoleId, captainRoleId, hidden = false }) {
     const list = [{ id: guild.members.me.id, allow: BOT }];
-    if (access === "read") {
+    if (access === "read" && !hidden) {
         list.push({ id: guild.id, allow: [P.ViewChannel, P.ReadMessageHistory], deny: [P.SendMessages, P.CreatePublicThreads, P.CreatePrivateThreads] });
     } else {
         list.push({ id: guild.id, deny: [P.ViewChannel] });
@@ -53,7 +59,7 @@ export async function createTournamentChannels(client, t) {
     const managerRoleId = await getManagerRoleId(t.guild_id);
     const logChannelId = await getTournamentLogChannel(t.guild_id);
     const reason = `Tournament "${t.name}"`;
-    const opts = { managerRoleId, captainRoleId: t.captain_role_id };
+    const opts = { managerRoleId, captainRoleId: t.captain_role_id, hidden: isPrivate(t) };
 
     let category = exists(guild, t.discord_category_id) ? guild.channels.cache.get(t.discord_category_id) : null;
     if (!category) {
@@ -97,6 +103,22 @@ export async function ensureVipCategory(client, t) {
     await setChannels(t.id, { vip_category_id: category.id });
     t.vip_category_id = category.id;
     return category.id;
+}
+
+// Registration opened: everyone can now read the public channels (still only the bot
+// and staff write). Only the tournament's own category and the public channels in it
+// change; channels picked from elsewhere keep their permissions.
+export async function revealTournamentChannels(client, t) {
+    const guild = client.guilds.cache.get(t.guild_id);
+    if (!guild || isPrivate(t) || spaceProblem(guild) || !exists(guild, t.discord_category_id)) return 0;
+    const opts = { managerRoleId: await getManagerRoleId(t.guild_id), captainRoleId: t.captain_role_id, hidden: false };
+    const reason = `Tournament "${t.name}" registration opened`;
+    const targets = [t.discord_category_id, ...LAYOUT.filter(c => c.access === "read").map(c => t[c.key])]
+        .filter(id => exists(guild, id))
+        .map(id => guild.channels.cache.get(id))
+        .filter(channel => channel.id === t.discord_category_id || channel.parentId === t.discord_category_id);
+    for (const channel of targets) await channel.permissionOverwrites.set(overwrites(guild, "read", opts), reason);
+    return targets.length;
 }
 
 // The captain role changed: let the new one into captain-chat.

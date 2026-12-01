@@ -10,7 +10,7 @@ import { groupLabel } from "../services/tournament/groupNames.js";
 import { isBotCaptain } from "../services/tournament/testMode.js";
 import { getSchedule, scheduleText } from "../services/tournament/schedule.js";
 import { refreshVipMessage } from "./vipTickets.js";
-import { messageCaptain, syncCaptainChat } from "./tournamentChannels.js";
+import { messageCaptain, revealTournamentChannels, syncCaptainChat } from "./tournamentChannels.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
 // published standings. Reacts to service events (services/tournament/events.js), so
@@ -296,7 +296,11 @@ export function attachTournamentDiscord(client) {
     });
 
     tournamentEvents.on("registration", ({ tournament, action }) => {
-        announceRegistration(client, tournament, action).catch(error => console.error("[tournament] Registration announcement failed:", error.message));
+        // Opening makes the draft's staff-only channels public first, so the announcement is seen.
+        (async () => {
+            if (action === "open") await revealTournamentChannels(client, tournament).catch(error => console.error("[tournament] Couldn't open the channels:", error.message));
+            await announceRegistration(client, tournament, action);
+        })().catch(error => console.error("[tournament] Registration announcement failed:", error.message));
     });
 
     // The VIP embed shows places left and the stage on sale: keep it current.
