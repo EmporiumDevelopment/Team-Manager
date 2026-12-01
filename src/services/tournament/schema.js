@@ -248,6 +248,8 @@ const COLUMNS = [
     // Test mode: real people register, the rest are generated bot teams.
     ["tournaments", "test_mode", "TINYINT NOT NULL DEFAULT 0"],
     ["tournament_teams", "is_bot", "TINYINT NOT NULL DEFAULT 0"],
+    // Test mode: share of bot teams that check in by themselves (0-100).
+    ["tournaments", "bot_checkin_percent", "INT NOT NULL DEFAULT 80"],
     // Which results sheet background to use: per stage, else the tournament default.
     ["tournaments", "sheet_template_id", "INT DEFAULT NULL"],
     ["tournament_stages", "sheet_template_id", "INT DEFAULT NULL"],

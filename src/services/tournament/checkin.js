@@ -46,7 +46,24 @@ export async function openCheckIn(t, stageId, { text, deadline, replacementMinut
             await q(conn, "INSERT INTO tournament_checkins (stage_id, team_id, group_id, deadline) VALUES (?, ?, ?, ?)", [stage.id, m.team_id, m.group_id, deadline]);
         }
     });
+    await autoCheckInBots(t, Number(stageId));
     emit("checkin", { tournament: t, stageId: Number(stageId), kind: "opened" });
+}
+
+// Test mode: bot teams still waiting check in by themselves at the tournament's rate
+// (the rest miss, so removals and replacements can be watched). Returns how many did.
+export async function autoCheckInBots(t, stageId, teamIds = null) {
+    const [fresh] = await q(null, "SELECT test_mode, bot_checkin_percent FROM tournaments WHERE id = ?", [t.id]);
+    if (!fresh?.test_mode) return 0;
+    const rows = await q(null, `
+        SELECT c.team_id FROM tournament_checkins c JOIN tournament_teams tt ON tt.id = c.team_id
+        WHERE c.stage_id = ? AND c.checked_in_at IS NULL AND tt.is_bot = 1
+    `, [stageId]);
+    const chosen = rows.filter(r => (!teamIds || teamIds.includes(r.team_id)) && Math.random() * 100 < Number(fresh.bot_checkin_percent));
+    for (const r of chosen) {
+        await q(null, "UPDATE tournament_checkins SET checked_in_at = ?, checked_in_by = 'test-mode' WHERE stage_id = ? AND team_id = ?", [Date.now(), stageId, r.team_id]);
+    }
+    return chosen.length;
 }
 
 // Everything the panel and the Discord messages show.
@@ -175,6 +192,7 @@ export async function replaceTeam(t, stageId, teamId, { reason = MISSED_REASON, 
         return { team, replacementId, deadline, groupId: membership.group_id, checkinRunning: stage.checkin_status !== "none" };
     });
 
+    if (outcome.replacementId && outcome.checkinRunning) await autoCheckInBots(t, Number(stageId), [outcome.replacementId]);
     const removed = { ...outcome.team, status: "withdrawn" };
     emit("team", { tournament: t, team: removed, status: "withdrawn", reason });
     let replacement = null;

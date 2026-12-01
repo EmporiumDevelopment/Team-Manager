@@ -787,6 +787,10 @@ export function testToolsPage({ ctx, t, counts, active, checkin, bots }) {
 </section>
 <section class="card">
   <h2>2. Check-in</h2>
+  <form method="post" action="${url}/bot-rate" class="inline-form">
+    <input type="number" name="percent" min="0" max="100" value="${h(t.bot_checkin_percent ?? 80)}" class="num" aria-label="Bot check-in rate"><span class="muted small">% of bot teams check in by themselves when check-in is sent (and when they move up from the waitlist)</span>
+    <button>Save</button>
+  </form>
   ${!active ? `<p class="muted small">Draw the groups first.</p>` : checkin === "open" ? `
   <form method="post" action="${url}/checkin" class="inline-form">
     <input type="number" name="percent" min="0" max="100" value="70" class="num" aria-label="Percent"><span class="muted small">% of waiting bot teams</span>

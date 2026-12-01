@@ -35,7 +35,7 @@ import {
 import { imageSize, renderSheet } from "../tournament/sheetRender.js";
 import { buildSheet, postSheets } from "../tournament/sheetPost.js";
 import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
-import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams } from "../services/tournament/testMode.js";
+import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams, setBotCheckInPercent } from "../services/tournament/testMode.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
 // req.guilds (servers where the user holds the bot manager role); guild routes refuse
@@ -568,6 +568,11 @@ export function guildRouter(client) {
         const { accepted, waitlisted } = await addBotTeams(req.t, req.body.count);
         log(req, `🧪 ${accepted + waitlisted} bot teams added to **${req.t.name}**`);
         return { ok: `Added ${accepted} accepted and ${waitlisted} waitlisted bot teams.` };
+    }));
+
+    tournament.post("/test/bot-rate", action(async req => {
+        await setBotCheckInPercent(req.t, req.body.percent);
+        return { ok: `Bot teams now check in ${Number(req.body.percent)}% of the time.` };
     }));
 
     tournament.post("/test/bots/remove", action(async req => {

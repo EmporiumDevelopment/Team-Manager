@@ -86,6 +86,13 @@ async function botIds(t) {
     return new Set(rows.map(r => r.id));
 }
 
+export async function setBotCheckInPercent(t, percent) {
+    requireTestMode(t);
+    const p = Number(percent);
+    if (!Number.isInteger(p) || p < 0 || p > 100) throw new TournamentError("Percentage must be a whole number from 0 to 100.");
+    await q(null, "UPDATE tournaments SET bot_checkin_percent = ? WHERE id = ?", [p, t.id]);
+}
+
 // Bot teams still waiting in a stage's check-in: `percent` of them check in now.
 export async function botsCheckIn(t, stageId, percent) {
     requireTestMode(t);
