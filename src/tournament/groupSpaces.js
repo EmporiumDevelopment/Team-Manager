@@ -32,7 +32,15 @@ export function spaceProblem(guild) {
     return null;
 }
 
-function overwrites(guild, roleId, managerRoleId, { readOnly }) {
+// Test mode: the testers picked under Visibility (a role and/or members) watch every
+// group's channels read-only once the tournament is "public for testers", whether or
+// not their own team is still in.
+function testViewers(t) {
+    if (!Number(t?.test_mode) || !Number(t?.channels_public)) return [];
+    return [t.test_viewer_role_id, ...String(t.test_viewer_ids ?? "").split(",")].filter(Boolean);
+}
+
+function overwrites(guild, roleId, managerRoleId, { readOnly, viewers = [] }) {
     const list = [
         { id: guild.id, deny: [P.ViewChannel] },
         { id: guild.members.me.id, allow: [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.ReadMessageHistory, P.ManageMessages, P.MentionEveryone] },
@@ -44,6 +52,10 @@ function overwrites(guild, roleId, managerRoleId, { readOnly }) {
     }
     if (managerRoleId && guild.roles.cache.has(managerRoleId)) {
         list.push({ id: managerRoleId, allow: [P.ViewChannel, P.ReadMessageHistory, P.SendMessages] });
+    }
+    for (const id of viewers) {
+        if (id === roleId || id === managerRoleId) continue;
+        list.push({ id, type: guild.roles.cache.has(id) ? 0 : 1, allow: [P.ViewChannel, P.ReadMessageHistory], deny: [P.SendMessages, P.CreatePublicThreads, P.CreatePrivateThreads] });
     }
     return list;
 }
@@ -67,6 +79,7 @@ export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
     const stage = (await getStructure(t.id)).find(s => s.id === Number(stageId));
     if (!stage || !stage.groups.length) return "That stage has no groups yet.";
     const managerRoleId = await getManagerRoleId(t.guild_id);
+    const viewers = testViewers(t);
     const reason = `Tournament "${t.name}" · ${stage.name}`;
     let created = 0;
 
@@ -75,7 +88,7 @@ export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
         category = await guild.channels.create({
             name: `${t.name} · ${stage.name}`.slice(0, 100),
             type: ChannelType.GuildCategory,
-            permissionOverwrites: overwrites(guild, null, managerRoleId, { readOnly: true }),
+            permissionOverwrites: overwrites(guild, null, managerRoleId, { readOnly: true, viewers }),
             reason,
         });
         await setStageCategory(stage.id, category.id);
@@ -86,7 +99,7 @@ export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
     const existing = id => (id ? guild.channels.cache.get(id) : null);
     const divider = async id => existing(id) ?? (created++, await guild.channels.create({
         name: DIVIDER, type: ChannelType.GuildText, parent: category.id,
-        permissionOverwrites: overwrites(guild, null, managerRoleId, { readOnly: true }), reason,
+        permissionOverwrites: overwrites(guild, null, managerRoleId, { readOnly: true, viewers }), reason,
     }));
     for (const group of stage.groups) {
         let role = group.role_id ? guild.roles.cache.get(group.role_id) : null;
@@ -108,7 +121,7 @@ export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
             return guild.channels.create({
                 name: `${spec.emoji}│${slug}-${spec.suffix}`, type: ChannelType.GuildText, parent: category.id,
                 topic: `${groupLabel(stage, group)} · ${t.name}: ${spec.topic}`,
-                permissionOverwrites: overwrites(guild, role.id, managerRoleId, { readOnly: spec.readOnly }),
+                permissionOverwrites: overwrites(guild, role.id, managerRoleId, { readOnly: spec.readOnly, viewers }),
                 reason,
             });
         };
@@ -137,6 +150,35 @@ export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
         await sendTournamentLog(client, t.guild_id, `🗂️ Created ${stage.group_count} group space${stage.group_count === 1 ? "" : "s"} for **${t.name}** · ${stage.name} (roles and channels under <#${category.id}>).`);
     }
     return `${created ? `Created ${created} role${created === 1 ? "" : "s"}/channels` : "Everything already existed"}; ${synced}`;
+}
+
+// The testers changed (or the tournament went public / private): update who can watch
+// the running stage's group channels. Returns how many channels were updated.
+export async function syncSpaceViewers(client, tournamentId, guildId) {
+    const { t, guild } = await context(client, tournamentId, guildId);
+    if (!t || !guild || !Number(t.test_mode) || spaceProblem(guild)) return 0;
+    const managerRoleId = await getManagerRoleId(t.guild_id);
+    const viewers = testViewers(t);
+    const reason = `Tournament "${t.name}" testers changed`;
+    let updated = 0;
+    const apply = async (id, roleId, readOnly) => {
+        const channel = id ? guild.channels.cache.get(id) : null;
+        if (!channel?.permissionOverwrites) return;
+        await channel.permissionOverwrites.set(overwrites(guild, roleId, managerRoleId, { readOnly, viewers }), reason);
+        updated++;
+    };
+    for (const stage of (await getStructure(t.id)).filter(s => s.status === "active")) {
+        await apply(stage.category_id, null, true);
+        await apply(stage.end_divider_id, null, true);
+        for (const group of stage.groups) {
+            await apply(group.divider_channel_id, null, true);
+            await apply(group.announce_channel_id, group.role_id, CHANNELS.announce.readOnly);
+            await apply(group.results_channel_id, group.role_id, CHANNELS.results.readOnly);
+            await apply(group.room_channel_id, group.role_id, CHANNELS.room.readOnly);
+            await apply(group.chat_channel_id, group.role_id, CHANNELS.chat.readOnly);
+        }
+    }
+    return updated;
 }
 
 // Gives each group's role to the captains of the accepted teams in that group and

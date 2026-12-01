@@ -5,7 +5,7 @@ import { MESSAGE_KINDS } from "../services/tournament/presets.js";
 import { getStageStandings, setGroupMessage } from "../services/tournament/results.js";
 import { getStructure } from "../services/tournament/draw.js";
 import { syncAllCaptainRoles, syncTeamCaptainRole } from "./captainRoles.js";
-import { announceGroups, buildStageSpaces, deleteAllSpaces, deleteSpaces, deleteStageSpaces, syncActiveStageRoles } from "./groupSpaces.js";
+import { announceGroups, buildStageSpaces, deleteAllSpaces, deleteSpaces, deleteStageSpaces, syncActiveStageRoles, syncSpaceViewers } from "./groupSpaces.js";
 import { groupLabel } from "../services/tournament/groupNames.js";
 import { isBotCaptain } from "../services/tournament/testMode.js";
 import { getSchedule, scheduleText } from "../services/tournament/schedule.js";
@@ -321,6 +321,7 @@ export function attachTournamentDiscord(client) {
 
     tournamentEvents.on("visibility", ({ tournament }) => {
         applyTournamentVisibility(client, tournament).catch(error => console.error("[tournament] Couldn't change channel visibility:", error.message));
+        queueRoles(tournament.id, () => syncSpaceViewers(client, tournament.id, tournament.guild_id));
     });
 
     tournamentEvents.on("captainRole", ({ tournament }) => {

@@ -1223,7 +1223,7 @@ function visibilityCard(guild, t, roles) {
             : "<b>Public</b>: everyone can read the public channels. captain-chat, tournament-logs and VIP tickets stay private.";
     const testers = t.test_mode ? `<form method="post" action="${url}" class="stack">
       <input type="hidden" name="testers" value="1">
-      <p class="muted small">Test mode: "public" only shows the channels to these testers, not the whole server.</p>
+      <p class="muted small">Test mode: "public" only shows the channels to these testers, not the whole server. They can also watch every group's channels in every stage (read-only), even when their own team is out.</p>
       <label>Test role<select name="test_role_id"><option value="">No role</option>${roles.map(r => `<option value="${h(r.id)}"${r.id === t.test_viewer_role_id ? " selected" : ""}>@${h(r.name)}</option>`).join("")}</select></label>
       <label>Test members (user IDs)<textarea name="test_user_ids" rows="2" maxlength="600" placeholder="361984317930471426, ...">${h(String(t.test_viewer_ids ?? "").split(",").filter(Boolean).join(", "))}</textarea></label>
       <button>Save testers</button></form>` : "";
