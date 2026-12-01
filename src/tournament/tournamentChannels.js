@@ -7,7 +7,8 @@ import { addNotice } from "../services/tournament/notices.js";
 // A tournament's own Discord category, made when it's created (or later from Settings):
 //   announcements, information, schedule, results, rules, registration and vip, which
 //   everyone reads and only the bot and staff write in; captain-chat for the captain
-//   role; and tournament-logs for staff, unless the server already has a logs channel.
+//   role; tournament-logs for staff, unless the server already has a logs channel; and
+//   a private "VIP tickets" category the VIP ticket channels open in.
 // Each channel is saved as the tournament's channel for that job, so the panel's
 // "post" buttons start there. Channels the tournament already has are left alone.
 // The category stays when the tournament is deleted: it holds the server's history.
@@ -77,7 +78,25 @@ export async function createTournamentChannels(client, t) {
         else saved[channel.key] = made.id;
     }
     if (Object.keys(saved).length) await setChannels(t.id, saved);
+    if (await ensureVipCategory(client, t)) created++;
     return { created, problem: null, categoryId: category.id };
+}
+
+// VIP tickets get their own private category (staff and the buyer see each ticket).
+// Made with the tournament's channels, and again when the VIP message is posted or a
+// ticket opens if it's missing. Returns the new category id, or null if one exists.
+export async function ensureVipCategory(client, t) {
+    const guild = client.guilds.cache.get(t.guild_id);
+    if (!guild || exists(guild, t.vip_category_id) || spaceProblem(guild)) return null;
+    const managerRoleId = await getManagerRoleId(t.guild_id);
+    const staffRoleId = t.vip_role_id && guild.roles.cache.has(t.vip_role_id) ? t.vip_role_id : managerRoleId;
+    const category = await guild.channels.create({
+        name: `${t.name} · VIP tickets`.slice(0, 100), type: ChannelType.GuildCategory,
+        permissionOverwrites: overwrites(guild, "staff", { managerRoleId: staffRoleId }), reason: `Tournament "${t.name}" VIP tickets`,
+    });
+    await setChannels(t.id, { vip_category_id: category.id });
+    t.vip_category_id = category.id;
+    return category.id;
 }
 
 // The captain role changed: let the new one into captain-chat.

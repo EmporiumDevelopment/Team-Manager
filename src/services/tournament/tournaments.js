@@ -279,7 +279,7 @@ export async function setChannels(tournamentId, fields) {
     const allowed = [
         "signup_channel_id", "signup_message_id", "results_channel_id",
         "rules_channel_id", "rules_message_id", "info_channel_id", "info_message_id", "announce_channel_id", "announce_role_id",
-        "schedule_channel_id", "schedule_message_id", "vip_channel_id", "captain_chat_channel_id", "discord_category_id",
+        "schedule_channel_id", "schedule_message_id", "vip_channel_id", "vip_category_id", "captain_chat_channel_id", "discord_category_id",
     ];
     const keys = Object.keys(fields).filter(k => allowed.includes(k));
     if (!keys.length) return;

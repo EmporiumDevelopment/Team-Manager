@@ -1,6 +1,8 @@
+import { ensureVipCategory } from "./tournamentChannels.js";
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, MessageFlags, PermissionFlagsBits } from "discord.js";
 import { getTournament } from "../services/tournament/tournaments.js";
-import { findTeamForUser } from "../services/tournament/teams.js";
+import { findTeamForUser, getTeam, TEAM_STATUS_LABELS } from "../services/tournament/teams.js";
+import { q } from "../services/tournament/db.js";
 import { TournamentError } from "../services/tournament/db.js";
 import {
     closeTicket, getTicket, getVipStages, markPaid, openTicket, openTicketFor, setTicketChannel, setVipMessage,
@@ -76,6 +78,7 @@ export async function startVipTicket(client, t, member) {
     const { ticket, stage } = await openTicket(t, member.id, team);
     const guild = member.guild;
     const staffRole = t.vip_role_id || await getManagerRoleId(guild.id);
+    await ensureVipCategory(client, t).catch(error => console.error("[vip] Couldn't create the tickets category:", error.message));
     const view = PermissionFlagsBits.ViewChannel, send = PermissionFlagsBits.SendMessages;
     const overwrites = [
         { id: guild.id, deny: [view] },
@@ -114,6 +117,7 @@ export async function startVipTicket(client, t, member) {
         embeds: [embed],
         components: [new ActionRowBuilder().addComponents(
             new ButtonBuilder().setCustomId(`${PREFIX}:paid:${ticket.id}`).setLabel("Mark paid").setStyle(ButtonStyle.Success),
+            new ButtonBuilder().setCustomId(`${PREFIX}:team:${ticket.id}`).setLabel("View team").setStyle(ButtonStyle.Primary),
             new ButtonBuilder().setCustomId(`${PREFIX}:close:${ticket.id}`).setLabel("Close ticket").setStyle(ButtonStyle.Secondary),
         )],
     });
@@ -131,6 +135,35 @@ export async function finishTicket(client, t, ticketId, { delayMs = 5000 } = {})
         }, delayMs).unref?.();
     }
     return ticket;
+}
+
+// Staff-only summary of the buyer's team (any status, e.g. denied since the ticket
+// opened) and the buyer's other teams in this tournament, with a panel link.
+export async function ticketTeamEmbed(t, ticket) {
+    const team = await getTeam(t.id, ticket.team_id);
+    const others = await q(null, `
+        SELECT id, name, tag, status, status_reason FROM tournament_teams
+        WHERE tournament_id = ? AND id <> ? AND (captain_discord_id = ? OR registered_by = ?) ORDER BY id DESC LIMIT 10
+    `, [t.id, ticket.team_id ?? 0, ticket.user_id, ticket.user_id]);
+    const panel = process.env.PANEL_URL;
+    const link = id => (panel ? ` · [open in panel](${panel}/g/${t.guild_id}/t/${t.id}/teams?tab=${encodeURIComponent(team?.id === id ? team.status : others.find(o => o.id === id)?.status)}&team=${id}#team-${id})` : "");
+    const embed = new EmbedBuilder().setColor(COLOUR).setTitle(team ? `${team.name} [${team.tag}]`.slice(0, 256) : "Team not found");
+    if (!team) return embed.setDescription(`The team on this ticket no longer exists. Buyer: <@${ticket.user_id}>`);
+    const yes = v => (v ? "✅" : "❌");
+    const lines = [
+        `**Status:** ${TEAM_STATUS_LABELS[team.status] ?? team.status}${team.vip ? " · ⭐ VIP" : ""}${link(team.id)}`,
+        ...(team.status_reason ? [`**Reason:** ${team.status_reason}`] : []),
+        `**Captain:** <@${team.captain_discord_id}>${team.registered_by !== team.captain_discord_id ? ` · registered by <@${team.registered_by}>` : ""}`,
+        `**Checks:** level ${yes(team.check_level)} · emulator ${yes(team.check_emulator)} · in-game ban ${yes(team.check_ingame_ban)}`,
+        `**Registered:** <t:${Math.floor(new Date(team.registered_at).getTime() / 1000)}:f>`,
+        "",
+        ...team.players.map((p, i) => `\`${i + 1}.\` **${p.ign}** · ID ${p.game_id}${p.discord_id ? ` · <@${p.discord_id}>` : ""}`),
+    ];
+    if (others.length) {
+        lines.push("", "**The buyer's other teams here:**",
+            ...others.map(o => `• ${o.name} [${o.tag}] · ${TEAM_STATUS_LABELS[o.status] ?? o.status}${o.status_reason ? ` (${o.status_reason})` : ""}${link(o.id)}`));
+    }
+    return embed.setDescription(lines.join("\n").slice(0, 4096));
 }
 
 export async function handleVipInteraction(interaction) {
@@ -157,11 +190,16 @@ export async function handleVipInteraction(interaction) {
             if (!staff) return reply("Only staff who verify registrations can confirm a payment.");
             const { team, stageName } = await markPaid(t, ticket.id);
             await interaction.update({ components: [new ActionRowBuilder().addComponents(
+                new ButtonBuilder().setCustomId(`${PREFIX}:team:${ticket.id}`).setLabel("View team").setStyle(ButtonStyle.Primary),
                 new ButtonBuilder().setCustomId(`${PREFIX}:close:${ticket.id}`).setLabel("Close ticket").setStyle(ButtonStyle.Secondary),
             )] });
             await interaction.followUp(`✅ Payment confirmed by <@${interaction.user.id}>. **${team.name}** has a VIP place in **${stageName}**. You can close this ticket.`);
             sendTournamentLog(interaction.client, t.guild_id, `⭐ VIP place in **${stageName}** for **${team.name}** (${t.name}) confirmed by <@${interaction.user.id}>.`);
             return;
+        }
+        if (action === "team") {
+            if (!staff) return reply("Only staff who verify registrations can look up the team.");
+            return interaction.reply({ embeds: [await ticketTeamEmbed(t, ticket)], flags: MessageFlags.Ephemeral });
         }
         if (action === "close") {
             if (!staff && interaction.user.id !== ticket.user_id) return reply("Only the buyer or the staff can close this ticket.");

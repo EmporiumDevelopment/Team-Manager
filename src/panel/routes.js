@@ -38,7 +38,7 @@ import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
 import * as Schedule from "../services/tournament/schedule.js";
 import { getVipStages, listTickets, setVipOptions, setVipStages } from "../services/tournament/vip.js";
 import { finishTicket, postVipMessage } from "../tournament/vipTickets.js";
-import { createTournamentChannels, describeChannels } from "../tournament/tournamentChannels.js";
+import { createTournamentChannels, describeChannels, ensureVipCategory } from "../tournament/tournamentChannels.js";
 import { can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff } from "../services/panelAccess.js";
 import { getManagerRoleId } from "../services/botManager.js";
 import { allowed, hideForbidden, isMasterLevel } from "./permissionRules.js";
@@ -372,7 +372,8 @@ export function guildRouter(client) {
         const [teams, blocks] = await Promise.all([listTeams(req.t.id), listApplicationBlocks(req.guild.id)]);
         const tab = views.TEAM_TABS[req.query.tab] ? req.query.tab : (req.counts.pending ? "pending" : "accepted");
         const names = await memberNames(req.guild, teams.flatMap(team => [team.captain_discord_id, team.registered_by, ...team.players.map(p => p.discord_id)]));
-        res.send(views.teamsPage({ ctx: req.ctx, t: req.t, teams, tab, names, blocked: new Set(blocks.map(b => b.discord_id)) }));
+        const openId = Number(req.query.team) || null;
+        res.send(views.teamsPage({ ctx: req.ctx, t: req.t, teams, tab, names, blocked: new Set(blocks.map(b => b.discord_id)), openId }));
     });
 
     tournament.get("/verify", async (req, res) => {
@@ -444,7 +445,11 @@ export function guildRouter(client) {
         if (!textChannels(req.guild).some(c => c.id === channelId)) throw new TournamentError("Pick a channel to post in.");
         await postVipMessage(client, req.t, channelId);
         log(req, `⭐ VIP slots message for **${req.t.name}** posted in <#${channelId}>`);
-        return { ok: "VIP slots message posted." };
+        // Tournaments made before the VIP tickets category existed get it now.
+        const category = await ensureVipCategory(client, req.t).catch(error => ({ error: error.message }));
+        if (category?.error) return { ok: `VIP slots message posted, but I couldn't create the VIP tickets category: ${category.error}` };
+        if (category) log(req, `📁 VIP tickets category for **${req.t.name}** created`);
+        return { ok: category ? "VIP slots message posted, and the VIP tickets category created." : "VIP slots message posted." };
     }));
     tournament.post("/vip/tickets/:id/close", vipBack, action(async req => {
         await finishTicket(client, req.t, req.params.id, { delayMs: 0 });

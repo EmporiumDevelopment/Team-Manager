@@ -645,7 +645,7 @@ function blockControls(url, team, names, blocked) {
 </form></details>`;
 }
 
-function teamCard(guild, t, team, names, blocked) {
+function teamCard(guild, t, team, names, blocked, openId = null) {
     const url = `${base(guild, t)}/teams/${team.id}`;
     const active = ["pending", "accepted", "waitlisted"].includes(team.status);
     const canChange = ["draft", "registration", "closed"].includes(t.status);
@@ -677,7 +677,7 @@ function teamCard(guild, t, team, names, blocked) {
     // A compact row (logo, name, tag, badges, captain, player count); click to open the
     // roster and actions. Teams awaiting verification start open.
     const captain = h(names.get(team.captain_discord_id) ?? (team.is_bot ? "bot" : team.captain_discord_id));
-    return `<details class="team"${team.status === "pending" ? " open" : ""}>
+    return `<details class="team" id="team-${team.id}"${team.status === "pending" || team.id === openId ? " open" : ""}>
   <summary class="team-row">
     ${team.logo_url ? `<img class="logo" src="${h(team.logo_url)}" alt="" referrerpolicy="no-referrer">` : `<span class="logo noicon">${h(team.tag.slice(0, 3))}</span>`}
     <span class="team-name"><strong>${h(team.name)}</strong> <span class="muted">[${h(team.tag)}]</span></span>
@@ -699,7 +699,7 @@ export const TEAM_TABS = {
     inactive: { label: "Denied / withdrawn", statuses: ["denied", "withdrawn"], empty: "No denied or withdrawn applications." },
 };
 
-export function teamsPage({ ctx, t, teams, tab, names, blocked }) {
+export function teamsPage({ ctx, t, teams, tab, names, blocked, openId = null }) {
     const url = `${base(ctx.guild, t)}/teams`;
     const tabs = Object.entries(TEAM_TABS).map(([key, info]) => {
         const n = teams.filter(team => info.statuses.includes(team.status)).length;
@@ -722,7 +722,7 @@ export function teamsPage({ ctx, t, teams, tab, names, blocked }) {
 <nav class="tabs">${tabs}</nav>
 ${bulk}
 ${info.note ? `<p class="muted small">${h(info.note)}</p>` : ""}
-${list.length ? list.map(team => teamCard(ctx.guild, t, team, names, blocked)).join("") : `<section class="card"><p class="muted">${h(info.empty)}</p></section>`}`;
+${list.length ? list.map(team => teamCard(ctx.guild, t, team, names, blocked, openId)).join("") : `<section class="card"><p class="muted">${h(info.empty)}</p></section>`}`;
     return tournamentLayout({ ctx, t, active: "teams", title: "Registrations", body });
 }
 
@@ -1220,7 +1220,7 @@ export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
     <h2>Discord channels</h2>
     <p class="muted small">${t.discord_category_id && ctx.guild.channels.cache.has(t.discord_category_id)
         ? `The tournament's channels are in the <b>${h(ctx.guild.channels.cache.get(t.discord_category_id).name)}</b> category. Creating again only adds channels that are missing.`
-        : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs."}</p>
+        : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs, plus a private VIP tickets category."}</p>
     <form method="post" action="${base(ctx.guild, t)}/channels"><button>Create channels</button></form>
   </section>
   ${scheduleCard(ctx.guild, t)}
