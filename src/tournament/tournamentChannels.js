@@ -5,8 +5,9 @@ import { spaceProblem } from "./groupSpaces.js";
 import { addNotice } from "../services/tournament/notices.js";
 
 // A tournament's own Discord category, made when it's created (or later from Settings).
-// While the tournament is a draft everything in it is staff-only (bot manager role);
-// when registration opens the public channels become readable by everyone:
+// It starts private (bot manager role only); made public (from Settings, or by opening
+// registration) the public channels become readable by everyone, or in test mode only
+// by the chosen test role / members:
 //   announcements, information, schedule, results, rules, registration and vip, which
 //   everyone reads and only the bot and staff write in; captain-chat for the captain
 //   role; tournament-logs for staff, unless the server already has a logs channel; and
@@ -30,16 +31,27 @@ const LAYOUT = [
 const BOT = [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ReadMessageHistory, P.ManageMessages, P.MentionEveryone];
 const STAFF = [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.EmbedLinks, P.AttachFiles];
 
-// A draft tournament is being set up: its public channels are staff-only until
-// registration opens.
-const isPrivate = t => t.status === "draft";
+// Who sees the public channels: nobody but staff while the tournament is private
+// (the default while it's set up); everyone once it's public; and in test mode only
+// the chosen test role / members, so the server doesn't see a rehearsal.
+function visibility(t) {
+    if (!Number(t.channels_public)) return { hidden: true, viewers: [] };
+    if (!Number(t.test_mode)) return { hidden: false, viewers: [] };
+    const viewers = [t.test_viewer_role_id, ...String(t.test_viewer_ids ?? "").split(",")].filter(Boolean);
+    return { hidden: true, viewers };
+}
 
-function overwrites(guild, access, { managerRoleId, captainRoleId, hidden = false }) {
+const READ_ONLY = { allow: [P.ViewChannel, P.ReadMessageHistory], deny: [P.SendMessages, P.CreatePublicThreads, P.CreatePrivateThreads] };
+
+function overwrites(guild, access, { managerRoleId, captainRoleId, hidden = false, viewers = [] }) {
     const list = [{ id: guild.members.me.id, allow: BOT }];
     if (access === "read" && !hidden) {
-        list.push({ id: guild.id, allow: [P.ViewChannel, P.ReadMessageHistory], deny: [P.SendMessages, P.CreatePublicThreads, P.CreatePrivateThreads] });
+        list.push({ id: guild.id, ...READ_ONLY });
     } else {
         list.push({ id: guild.id, deny: [P.ViewChannel] });
+    }
+    if (access === "read") {
+        for (const id of viewers) list.push({ id, type: guild.roles.cache.has(id) ? 0 : 1, ...READ_ONLY });
     }
     if (access === "captains" && captainRoleId && guild.roles.cache.has(captainRoleId)) {
         list.push({ id: captainRoleId, allow: STAFF });
@@ -59,7 +71,7 @@ export async function createTournamentChannels(client, t) {
     const managerRoleId = await getManagerRoleId(t.guild_id);
     const logChannelId = await getTournamentLogChannel(t.guild_id);
     const reason = `Tournament "${t.name}"`;
-    const opts = { managerRoleId, captainRoleId: t.captain_role_id, hidden: isPrivate(t) };
+    const opts = { managerRoleId, captainRoleId: t.captain_role_id, ...visibility(t) };
 
     let category = exists(guild, t.discord_category_id) ? guild.channels.cache.get(t.discord_category_id) : null;
     if (!category) {
@@ -105,14 +117,14 @@ export async function ensureVipCategory(client, t) {
     return category.id;
 }
 
-// Registration opened: everyone can now read the public channels (still only the bot
-// and staff write). Only the tournament's own category and the public channels in it
-// change; channels picked from elsewhere keep their permissions.
-export async function revealTournamentChannels(client, t) {
+// Applies the tournament's visibility (private / public / test viewers) to its own
+// category and the public channels in it; channels picked from elsewhere, captain-chat,
+// tournament-logs and VIP tickets keep their permissions. Returns how many changed.
+export async function applyTournamentVisibility(client, t) {
     const guild = client.guilds.cache.get(t.guild_id);
-    if (!guild || isPrivate(t) || spaceProblem(guild) || !exists(guild, t.discord_category_id)) return 0;
-    const opts = { managerRoleId: await getManagerRoleId(t.guild_id), captainRoleId: t.captain_role_id, hidden: false };
-    const reason = `Tournament "${t.name}" registration opened`;
+    if (!guild || spaceProblem(guild) || !exists(guild, t.discord_category_id)) return 0;
+    const opts = { managerRoleId: await getManagerRoleId(t.guild_id), captainRoleId: t.captain_role_id, ...visibility(t) };
+    const reason = `Tournament "${t.name}" is now ${!opts.hidden ? "public" : opts.viewers.length ? "visible to its testers" : "private"}`;
     const targets = [t.discord_category_id, ...LAYOUT.filter(c => c.access === "read").map(c => t[c.key])]
         .filter(id => exists(guild, id))
         .map(id => guild.channels.cache.get(id))

@@ -8,6 +8,7 @@ import { EventEmitter } from "events";
 //   "request"  { tournament, team, approved }          a roster edit was reviewed
 //   "changed"  { tournament }                          counts/status changed: refresh sign-up message
 //   "results"  { tournament, stageId }                 results or visibility changed
+//   "visibility" { tournament }                        public / private channels or test viewers changed
 //   "captainRole" { tournament }                       captain role setting changed: move grants
 //   "registration" { tournament, action }             registration opened / closed: announce it
 //   "schedule" { tournament }                          the schedule changed: refresh the information message

@@ -7,7 +7,7 @@ import { formatTime, toInput, zoneLabel } from "./time.js";
 import { ignHasTag } from "../services/tournament/rules.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT } from "../services/tournament/presets.js";
 import { icon } from "./icons.js";
-import { ROLES as SCHEDULE_ROLES, dayTitle, formatClock, formatDay, gameTimes } from "../services/tournament/schedule.js";
+import { ROLES as SCHEDULE_ROLES, dayTitle, formatClock, formatDay, gameTimes, streamSite } from "../services/tournament/schedule.js";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -505,7 +505,7 @@ export function scheduleViewPage({ ctx, t, schedule, section, names, me, canEdit
   <div class="day-head"><strong>${h(dayWhen(d, i))} · ${h(dayTitle(section, d, i))}</strong>${gameList(section, d)}</div>
   <div class="slot-roles">${slotRoles(url, names, me, d, false)}</div></div>`;
     const lines = String(section.info_lines ?? "").split("\n").map(l => l.trim()).filter(Boolean);
-    const info = lines.length || section.live ? `<ul class="plain">${lines.map(l => `<li>${h(l)}</li>`).join("")}${section.live ? `<li><span class="badge badge-vip">Live streamed</span></li>` : ""}</ul>` : "";
+    const info = lines.length || section.live ? `<ul class="plain">${lines.map(l => `<li>${h(l)}</li>`).join("")}${section.live ? `<li><span class="badge badge-vip">Live streamed</span>${section.stream_url ? ` <a href="${h(section.stream_url)}" target="_blank" rel="noopener">Watch on ${h(streamSite(section.stream_url))}</a>` : ""}</li>` : ""}</ul>` : "";
     const body = `<div class="row-between"><h1>${h(section.name)}</h1>${canEdit ? `<a class="button" href="${url}/edit/${section.id}">Edit this stage</a>` : ""}</div>
 ${stageTabs(url, "view", schedule, section.id)}
 <div class="split">
@@ -546,6 +546,7 @@ ${stageTabs(url, "edit", schedule, section.id)}
   <form method="post" action="${url}/sections/${section.id}" class="stack">
     <div class="row-between"><input name="name" value="${h(section.name)}" maxlength="60" class="title-input" aria-label="Stage name">
       <label class="check"><input type="checkbox" name="live" value="1"${section.live ? " checked" : ""}> Live streamed</label></div>
+    <label>Stream link (shown when live streamed)<input name="stream_url" maxlength="300" value="${h(section.stream_url ?? "")}" placeholder="https://twitch.tv/yourchannel"></label>
     <div class="actions">
       <label>Games per day<input type="number" name="games" min="1" max="20" value="${h(section.games ?? 4)}" required class="short"></label>
       <label>Minutes between games<input type="number" name="game_minutes" min="5" max="240" value="${h(section.game_minutes ?? 40)}" required class="short"></label>
@@ -1180,6 +1181,27 @@ function settingsCards(guild, t) {
   <p class="muted small">${h(group.note)}</p></section>`).join("\n") + scoringCard;
 }
 
+function visibilityCard(guild, t, roles) {
+    const url = `${base(guild, t)}/visibility`;
+    const isPublic = Number(t.channels_public) === 1;
+    const state = !isPublic ? "<b>Private</b>: only the bot manager role sees the tournament's channels."
+        : t.test_mode ? "<b>Public for testers</b>: the test role and members below can read the public channels."
+            : "<b>Public</b>: everyone can read the public channels. captain-chat, tournament-logs and VIP tickets stay private.";
+    const testers = t.test_mode ? `<form method="post" action="${url}" class="stack">
+      <input type="hidden" name="testers" value="1">
+      <p class="muted small">Test mode: "public" only shows the channels to these testers, not the whole server.</p>
+      <label>Test role<select name="test_role_id"><option value="">No role</option>${roles.map(r => `<option value="${h(r.id)}"${r.id === t.test_viewer_role_id ? " selected" : ""}>@${h(r.name)}</option>`).join("")}</select></label>
+      <label>Test members (user IDs)<textarea name="test_user_ids" rows="2" maxlength="600" placeholder="361984317930471426, ...">${h(String(t.test_viewer_ids ?? "").split(",").filter(Boolean).join(", "))}</textarea></label>
+      <button>Save testers</button></form>` : "";
+    return `<section class="card">
+    <h2>Visibility</h2>
+    <p class="muted small">${state} Opening registration makes it public.</p>
+    <form method="post" action="${url}"><input type="hidden" name="public" value="${isPublic ? "0" : "1"}">
+      <button class="${isPublic ? "" : "primary"}"${isPublic ? ` data-confirm="Hide the tournament's channels from everyone but the bot managers?"` : ""}>${isPublic ? "Make private" : (t.test_mode ? "Make public for testers" : "Make public")}</button></form>
+    ${testers}
+  </section>`;
+}
+
 function captainRoleCard(guild, t, roles) {
     const current = roles.find(r => r.id === t.captain_role_id);
     const options = roles.map(r => `<option value="${h(r.id)}"${r.id === t.captain_role_id ? " selected" : ""}${r.problem && r.id !== t.captain_role_id ? " disabled" : ""}>@${h(r.name)}${r.problem ? " (bot can't assign)" : ""}</option>`).join("");
@@ -1222,9 +1244,10 @@ export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
     <h2>Discord channels</h2>
     <p class="muted small">${t.discord_category_id && ctx.guild.channels.cache.has(t.discord_category_id)
         ? `The tournament's channels are in the <b>${h(ctx.guild.channels.cache.get(t.discord_category_id).name)}</b> category. Creating again only adds channels that are missing.`
-        : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs, plus a private VIP tickets category. While the tournament is a draft only the bot manager role sees them; they open to everyone (read-only) when registration opens."}</p>
+        : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs, plus a private VIP tickets category. Who can see them is set under Visibility."}</p>
     <form method="post" action="${base(ctx.guild, t)}/channels"><button>Create channels</button></form>
   </section>
+  ${visibilityCard(ctx.guild, t, roles)}
   ${scheduleCard(ctx.guild, t)}
   <section class="card">
     <h2>Results channel</h2>

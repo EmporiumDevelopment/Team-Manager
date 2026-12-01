@@ -194,9 +194,10 @@ export async function setStatus(t, action) {
     }
     // A manual open/close replaces the matching timed one, so the scheduler can't undo it.
     const clear = action === "open" ? ", registration_opens_at = NULL" : action === "close" ? ", registration_closes_at = NULL" : "";
-    await q(null, `UPDATE tournaments SET status = ?${clear} WHERE id = ? AND status = ?`, [rule.to, t.id, t.status]);
+    const reveal = action === "open" ? ", channels_public = 1" : "";
+    await q(null, `UPDATE tournaments SET status = ?${clear}${reveal} WHERE id = ? AND status = ?`, [rule.to, t.id, t.status]);
     const updated = { ...t, status: rule.to };
-    if (action === "open") updated.registration_opens_at = null;
+    if (action === "open") Object.assign(updated, { registration_opens_at: null, channels_public: 1 });
     if (action === "close") updated.registration_closes_at = null;
     emit("changed", { tournament: updated });
     // Opening / closing (by hand, by command or on schedule) is announced once.
@@ -273,6 +274,23 @@ export async function setMessageText(t, kind, text) {
     if (clean.length > MESSAGE_LIMIT) throw new TournamentError(`${MESSAGE_KINDS[kind].label} text is ${clean.length} characters; the limit is ${MESSAGE_LIMIT}.`);
     await q(null, `UPDATE tournaments SET ${kind}_text = ? WHERE id = ?`, [clean, t.id]);
     return { ...t, [`${kind}_text`]: clean };
+}
+
+// Public / private channels, and (test mode) who may see the public version.
+export async function setChannelVisibility(t, { isPublic, testRoleId, testUserIds }) {
+    const ids = String(testUserIds ?? "").split(/[\s,]+/).map(s => s.replace(/[<@!>]/g, "")).filter(Boolean);
+    if (ids.some(id => !/^\d{17,20}$/.test(id))) throw new TournamentError("Test viewers must be Discord user IDs (right-click a member, Copy User ID).");
+    if (ids.length > 25) throw new TournamentError("Add at most 25 test viewers; use a role for more.");
+    const fields = {
+        channels_public: isPublic === undefined ? Number(t.channels_public) : (isPublic ? 1 : 0),
+        test_viewer_role_id: testRoleId === undefined ? t.test_viewer_role_id : (testRoleId || null),
+        test_viewer_ids: testUserIds === undefined ? t.test_viewer_ids : ([...new Set(ids)].join(",") || null),
+    };
+    await q(null, "UPDATE tournaments SET channels_public = ?, test_viewer_role_id = ?, test_viewer_ids = ? WHERE id = ?",
+        [fields.channels_public, fields.test_viewer_role_id, fields.test_viewer_ids, t.id]);
+    const updated = { ...t, ...fields };
+    emit("visibility", { tournament: updated });
+    return updated;
 }
 
 export async function setChannels(tournamentId, fields) {

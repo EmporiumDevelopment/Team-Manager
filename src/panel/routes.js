@@ -4,7 +4,7 @@ import * as views from "./views.js";
 import { TournamentError } from "../services/tournament/db.js";
 import {
     createTournament, deleteTournament, getTournamentLogChannel, listTournaments, requireTournament, setCaptainRole, setChannels, setMessageText,
-    setRegistrationSchedule, setStatus, setTournamentLogChannel, teamCounts, updateSettings,
+    setRegistrationSchedule, setStatus, setTournamentLogChannel, teamCounts, updateSettings, setChannelVisibility,
 } from "../services/tournament/tournaments.js";
 import { emit } from "../services/tournament/events.js";
 import { fromInput } from "./time.js";
@@ -518,7 +518,7 @@ export function guildRouter(client) {
         return { ok: "Stage added.", redirect: `${req.baseUrl}/calendar/edit/${id}` };
     }));
     tournament.post("/calendar/sections/:id", calBack, action(async req => {
-        await Schedule.updateSection(req.t, req.params.id, { name: req.body.name, lines: req.body.lines, live: req.body.live === "1", games: req.body.games ?? null, gameMinutes: req.body.game_minutes ?? null });
+        await Schedule.updateSection(req.t, req.params.id, { name: req.body.name, lines: req.body.lines, live: req.body.live === "1", games: req.body.games ?? null, gameMinutes: req.body.game_minutes ?? null, streamUrl: req.body.stream_url });
         return { ok: "Stage saved." };
     }));
     tournament.post("/calendar/sections/:id/delete", calBack, action(async req => {
@@ -634,6 +634,16 @@ export function guildRouter(client) {
         return { ok: `Tournament is now: ${updated.status.replace("_", " ")}.` };
     }));
 
+    tournament.post("/visibility", (req, res, next) => { req.backPath = "/settings"; next(); }, action(async req => {
+        const roleId = String(req.body.test_role_id ?? "");
+        if (roleId && !req.guild.roles.cache.has(roleId)) throw new TournamentError("That role doesn't exist.");
+        const change = req.body.public === undefined ? {} : { isPublic: req.body.public === "1" };
+        if (req.t.test_mode && req.body.testers === "1") Object.assign(change, { testRoleId: roleId, testUserIds: req.body.test_user_ids ?? "" });
+        const updated = await setChannelVisibility(req.t, change);
+        if (change.isPublic !== undefined) log(req, `👁️ **${req.t.name}** made ${updated.channels_public ? "public" : "private"}`);
+        return { ok: change.isPublic === undefined ? "Test viewers saved."
+            : updated.channels_public ? (req.t.test_mode ? "Public for the test viewers." : "The tournament's channels are public.") : "The tournament's channels are private again." };
+    }));
     tournament.post("/channels", (req, res, next) => { req.backPath = "/settings"; next(); }, action(async req => {
         const result = await createTournamentChannels(client, req.t);
         if (result.problem) throw new TournamentError(describeChannels(result));

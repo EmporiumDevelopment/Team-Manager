@@ -371,12 +371,19 @@ const COLUMNS = [
     // The tournament's own category of channels, and its captain-only chat.
     ["tournaments", "discord_category_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "captain_chat_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    // Whether the public channels are shown (private = bot manager role only), and in
+    // test mode who "public" means: a role and/or members instead of everyone.
+    ["tournaments", "channels_public", "TINYINT NOT NULL DEFAULT 0"],
+    ["tournaments", "test_viewer_role_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "test_viewer_ids", "VARCHAR(600) DEFAULT NULL"],
     // Each match day is one group playing its games back to back from the day's time.
     ["tournament_schedule_sections", "games", "INT NOT NULL DEFAULT 4"],
     ["tournament_schedule_sections", "game_minutes", "INT NOT NULL DEFAULT 40"],
     // The planned stage a section came from ("Quarter finals"), so it can be renamed and
     // still follow the settings. NULL for stages added by hand.
     ["tournament_schedule_sections", "plan_name", "VARCHAR(60) DEFAULT NULL"],
+    // Where a live streamed stage is shown (Twitch, YouTube, ...).
+    ["tournament_schedule_sections", "stream_url", "VARCHAR(300) DEFAULT NULL"],
     ["tournaments", "schedule_message_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "schedule_image_url", "VARCHAR(500) DEFAULT NULL"],
     ["tournaments", "schedule_footer", "VARCHAR(100) DEFAULT NULL"],

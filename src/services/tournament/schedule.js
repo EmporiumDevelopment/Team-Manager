@@ -183,7 +183,7 @@ export async function addSection(t, name) {
     return id;
 }
 
-export async function updateSection(t, sectionId, { name, lines, live, games = null, gameMinutes = null }) {
+export async function updateSection(t, sectionId, { name, lines, live, games = null, gameMinutes = null, streamUrl }) {
     const section = await owned("tournament_schedule_sections", t, sectionId);
     const clean = cleanText(name, 60, "The name");
     if (!clean) throw new TournamentError("The section needs a name.");
@@ -191,8 +191,10 @@ export async function updateSection(t, sectionId, { name, lines, live, games = n
     const gap = gameMinutes === null ? Number(section.game_minutes) : Number(gameMinutes);
     if (!Number.isInteger(count) || count < 1 || count > 20) throw new TournamentError("Games per day must be 1 to 20.");
     if (!Number.isInteger(gap) || gap < 5 || gap > 240) throw new TournamentError("Minutes between games must be 5 to 240.");
-    await q(null, "UPDATE tournament_schedule_sections SET name = ?, info_lines = ?, live = ?, games = ?, game_minutes = ? WHERE id = ?",
-        [clean, cleanText(lines, 600, "The info lines"), live ? 1 : 0, count, gap, section.id]);
+    const stream = streamUrl === undefined ? (section.stream_url ?? "") : cleanText(streamUrl, 300, "The stream link");
+    if (stream && !/^https?:\/\/[^\s<>()]+$/i.test(stream)) throw new TournamentError("The stream link must be a web address, e.g. https://twitch.tv/yourchannel.");
+    await q(null, "UPDATE tournament_schedule_sections SET name = ?, info_lines = ?, live = ?, games = ?, game_minutes = ?, stream_url = ? WHERE id = ?",
+        [clean, cleanText(lines, 600, "The info lines"), live ? 1 : 0, count, gap, stream || null, section.id]);
     changed(t);
 }
 
@@ -332,6 +334,14 @@ export function gameTimes(section, day) {
     return Array.from({ length: Number(section.games || 1) }, (_, k) => Number(day.starts_at) + k * gap);
 }
 
+// "Twitch", "YouTube", ... for a stream link (or its host name).
+export function streamSite(url) {
+    let host = "";
+    try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { return "stream"; }
+    const known = { "twitch.tv": "Twitch", "youtube.com": "YouTube", "youtu.be": "YouTube", "kick.com": "Kick", "facebook.com": "Facebook", "tiktok.com": "TikTok" };
+    return known[host] ?? Object.entries(known).find(([domain]) => host.endsWith(`.${domain}`))?.[1] ?? host;
+}
+
 export function formatClock(ms) {
     return DateTime.fromMillis(Number(ms), { zone: ZONE }).toFormat("HH:mm");
 }
@@ -362,7 +372,7 @@ export function scheduleText(t, sections) {
             }
         });
         for (const line of String(section.info_lines ?? "").split("\n").map(l => l.trim()).filter(Boolean)) out.push(`*${line}*`);
-        if (section.live) out.push("🔴 **Live streamed**");
+        if (section.live) out.push(section.stream_url ? `🔴 **[Live on ${streamSite(section.stream_url)}](${section.stream_url})**` : "🔴 **Live streamed**");
         out.push("");
     }
     if (t.schedule_note) out.push(`ℹ️ **${t.schedule_note}**`);
