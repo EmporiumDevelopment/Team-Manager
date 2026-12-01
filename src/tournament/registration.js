@@ -12,13 +12,16 @@ import { ignHasTag, LIMITS } from "../services/tournament/rules.js";
 import { TournamentError } from "../services/tournament/db.js";
 import { sendTournamentLog } from "./log.js";
 import { SIGNUP_PREFIX } from "./discord.js";
+import { cancelTransfer, pendingForTeam, pendingForUser, requestTransfer } from "../services/tournament/captainTransfer.js";
+import { sendTransferRequest, transferRequestPayload } from "./captainTransfer.js";
 
 // Captain-facing sign-up wizard, opened from the tournament's sign-up message.
 //
 // "Register team" opens a private draft: team details (name, tag, logo link) and up to
 // max_players players are added through pop-up forms, the captain is picked from the
 // server's members, and Submit runs the automatic checks. "My team" shows the team's
-// status and lets the captain edit the roster (same wizard) or withdraw.
+// status and lets the captain edit the roster (same wizard), withdraw, or hand the team
+// to someone else (Transfer captain: they have to accept, see captainTransfer.js).
 //
 // Drafts are kept in memory per server + user + tournament for 2 hours, so closing the
 // draft by accident doesn't lose it; a bot restart does.
@@ -61,7 +64,7 @@ function draftView(t, draft) {
     if (draft.notice) lines.push(draft.notice, "");
     lines.push(
         `**Team:** ${r.name ? `${r.name} [${r.tag}]` : "*not set — press Team details*"}`,
-        `**Captain:** <@${r.captainId}>`,
+        `**Captain:** <@${r.captainId}>${draft.mode === "edit" ? " · *to change it, use **Transfer captain** under My team*" : ""}`,
         `**Logo:** ${r.logoUrl ? `[link](${r.logoUrl})` : "none"}`,
         "",
         `**Players (${r.players.length}/${t.max_players})** — first ${t.min_players} start, the rest are subs`,
@@ -97,7 +100,8 @@ function draftView(t, draft) {
     const captain = new ActionRowBuilder().addComponents(
         new UserSelectMenuBuilder().setCustomId(`${SIGNUP_PREFIX}:captain:${id}`).setPlaceholder("Captain").setDefaultUsers([r.captainId]),
     );
-    const rows = [buttons, captain];
+    // Once a team exists the captain only changes through a transfer the new captain accepts.
+    const rows = editing ? [buttons] : [buttons, captain];
     if (r.players.length || r.logoUrl) {
         const options = r.players.flatMap((p, i) => [
             { label: `Edit player ${i + 1}: ${p.ign}`.slice(0, 100), value: `edit:${i}`, emoji: "✏️" },
@@ -111,10 +115,11 @@ function draftView(t, draft) {
     return { content: "", embeds: [embed], components: rows };
 }
 
-function teamView(t, team) {
+function teamView(t, team, { pending = null, viewerId = null } = {}) {
     const lines = [
         `**Status:** ${TEAM_STATUS_LABELS[team.status]}${team.vip ? " · ⭐ VIP" : ""}`,
         `**Captain:** <@${team.captain_discord_id}>`,
+        ...(pending ? [`⏳ Waiting for <@${pending.to_id}> to accept being captain.`] : []),
         "",
         ...team.players.map((p, i) => `\`${i + 1}.\` **${p.ign}** · ID ${p.game_id}${p.discord_id ? ` · <@${p.discord_id}>` : ""}`),
     ];
@@ -127,6 +132,12 @@ function teamView(t, team) {
         new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:withdraw:${t.id}`).setLabel("Withdraw team").setStyle(ButtonStyle.Danger)
             .setDisabled(!["registration", "closed"].includes(t.status)),
     );
+    if (viewerId === team.captain_discord_id) {
+        row.addComponents(pending
+            ? new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:transfercancel:${t.id}`).setLabel("Cancel captain request").setStyle(ButtonStyle.Secondary)
+            : new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:transfer:${t.id}`).setLabel("Transfer captain").setEmoji("👑").setStyle(ButtonStyle.Secondary)
+                .setDisabled(!EDITABLE_STATUSES.includes(t.status)));
+    }
     return { content: "", embeds: [embed], components: [row] };
 }
 
@@ -253,8 +264,40 @@ async function handleComponent(interaction, t, action) {
 
     if (action === "myteam") {
         const team = await findTeamForUser(t.id, interaction.user.id);
-        if (!team) throw new TournamentError("You don't have a team in this tournament.");
-        return show(interaction, teamView(t, team));
+        if (!team) {
+            // Someone asked them to take over their team: answer here if the DM didn't arrive.
+            const [incoming] = await pendingForUser(t.id, interaction.user.id);
+            if (incoming) return show(interaction, { content: "", ...transferRequestPayload(t, incoming, incoming.team_name, null) });
+            throw new TournamentError("You don't have a team in this tournament.");
+        }
+        return show(interaction, teamView(t, team, { pending: await pendingForTeam(team.id), viewerId: interaction.user.id }));
+    }
+
+    if (action === "transfer" || action === "transferto" || action === "transfercancel") {
+        const team = await findTeamForUser(t.id, interaction.user.id);
+        if (!team || team.captain_discord_id !== interaction.user.id) throw new TournamentError("Only the team's captain can hand the team over.");
+        if (action === "transfer") {
+            return show(interaction, {
+                content: `Who should take over **${team.name}**? They'll get a request and only become captain once they accept.`,
+                embeds: [],
+                components: [
+                    new ActionRowBuilder().addComponents(new UserSelectMenuBuilder().setCustomId(`${SIGNUP_PREFIX}:transferto:${t.id}`).setPlaceholder("New captain")),
+                    new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:myteam:${t.id}`).setLabel("Back").setStyle(ButtonStyle.Secondary)),
+                ],
+            });
+        }
+        if (action === "transfercancel") {
+            await cancelTransfer(team, interaction.user.id);
+            return show(interaction, teamView(t, team, { pending: null, viewerId: interaction.user.id }));
+        }
+        const user = interaction.users.first();
+        if (!user || user.bot) throw new TournamentError("Pick a member (not a bot) to be the captain.");
+        const transfer = await requestTransfer(t, team, interaction.user.id, user.id);
+        const delivered = await sendTransferRequest(interaction.client, t, transfer, team.name);
+        sendTournamentLog(interaction.client, t.guild_id, `👑 <@${interaction.user.id}> asked <@${user.id}> to take over **${team.name}** (${t.name}).`);
+        return show(interaction, done(delivered
+            ? `📨 Sent <@${user.id}> a request to take over **${team.name}**. You stay captain until they accept (within 24 hours).`
+            : `📨 Request created, but <@${user.id}> has DMs closed. They can accept it with **My team** on the sign-up message within 24 hours. You stay captain until then.`));
     }
 
     if (action === "edit") {

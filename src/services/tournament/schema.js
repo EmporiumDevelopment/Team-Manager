@@ -157,6 +157,21 @@ const TABLES = [
         INDEX idx_sheet_templates_guild (guild_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // Captain hand-overs waiting for the new captain to accept (see captainTransfer.js).
+    `CREATE TABLE IF NOT EXISTS tournament_captain_transfers (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        guild_id VARCHAR(30) NOT NULL,
+        team_id INT NOT NULL,
+        from_id VARCHAR(30) NOT NULL,
+        to_id VARCHAR(30) NOT NULL,
+        status ENUM('pending', 'accepted', 'declined', 'cancelled', 'expired') NOT NULL DEFAULT 'pending',
+        created_at BIGINT NOT NULL,
+        responded_at BIGINT DEFAULT NULL,
+        INDEX idx_captain_transfers_team (team_id),
+        INDEX idx_captain_transfers_to (tournament_id, to_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // The tournament schedule (see schedule.js): sections, match days, staff slots.
     `CREATE TABLE IF NOT EXISTS tournament_schedule_sections (
         id INT AUTO_INCREMENT PRIMARY KEY,

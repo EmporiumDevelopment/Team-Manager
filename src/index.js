@@ -18,6 +18,7 @@ import { isTournamentInteraction, handleTournamentInteraction } from './tourname
 import { attachTournamentDiscord } from './tournament/discord.js';
 import { startTournamentScheduler } from './tournament/scheduler.js';
 import { attachCheckIn, isCheckInInteraction, handleCheckInInteraction } from './tournament/checkin.js';
+import { isCaptainTransferInteraction, handleCaptainTransferInteraction } from './tournament/captainTransfer.js';
 import { startPanel } from './panel/server.js';
 import { revokeUserSessions } from './panel/auth.js';
 import { getManagerRoleId } from './services/botManager.js';
@@ -150,6 +151,16 @@ client.on(Events.InteractionCreate, async interaction => {
         } catch (error) {
             console.error("Error handling check-in:", error);
             return safeReply(interaction, "Something went wrong checking in. The error has been logged.");
+        }
+    }
+
+    // Captain transfer request: Accept / Decline (in DMs or under My team)
+    if (interaction.isButton() && isCaptainTransferInteraction(interaction.customId)) {
+        try {
+            return await handleCaptainTransferInteraction(interaction);
+        } catch (error) {
+            console.error("Error handling captain transfer:", error);
+            return safeReply(interaction, "Something went wrong with that captain request. The error has been logged.");
         }
     }
 
