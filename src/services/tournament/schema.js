@@ -183,6 +183,15 @@ const TABLES = [
         INDEX idx_captain_transfers_to (tournament_id, to_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // The private thread in the registration channel each person with closed DMs gets
+    // their tournament messages in (one per person per tournament, reused).
+    `CREATE TABLE IF NOT EXISTS tournament_dm_threads (
+        tournament_id INT NOT NULL,
+        user_id VARCHAR(30) NOT NULL,
+        thread_id VARCHAR(30) NOT NULL,
+        PRIMARY KEY (tournament_id, user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // Messages waiting for someone whose DMs are closed (see notices.js).
     `CREATE TABLE IF NOT EXISTS tournament_notices (
         id INT AUTO_INCREMENT PRIMARY KEY,
