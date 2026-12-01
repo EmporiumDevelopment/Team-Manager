@@ -342,6 +342,18 @@ export function streamSite(url) {
     return known[host] ?? Object.entries(known).find(([domain]) => host.endsWith(`.${domain}`))?.[1] ?? host;
 }
 
+// When each lobby of a drawn stage plays, from the schedule section for that stage:
+// [day 1 start, day 2 start, ...] (null for days without a date). Group N plays on day N.
+export async function stageStartTimes(t, stage) {
+    const sections = await getSchedule(t);
+    const key = s => String(s ?? "").trim().toLowerCase();
+    const section = sections.find(s => key(s.plan_name) === key(stage.name))
+        ?? sections.find(s => key(s.name) === key(stage.name))
+        ?? sections.filter(s => s.plan_name)[Number(stage.stage_order) - 1]
+        ?? null;
+    return section ? section.days.map(d => (d.starts_at ? Number(d.starts_at) : null)) : [];
+}
+
 export function formatClock(ms) {
     return DateTime.fromMillis(Number(ms), { zone: ZONE }).toFormat("HH:mm");
 }

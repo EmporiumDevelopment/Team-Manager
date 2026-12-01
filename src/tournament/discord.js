@@ -5,7 +5,7 @@ import { MESSAGE_KINDS } from "../services/tournament/presets.js";
 import { getStageStandings, setGroupMessage } from "../services/tournament/results.js";
 import { getStructure } from "../services/tournament/draw.js";
 import { syncAllCaptainRoles, syncTeamCaptainRole } from "./captainRoles.js";
-import { buildStageSpaces, deleteAllSpaces, deleteSpaces, deleteStageSpaces, syncActiveStageRoles } from "./groupSpaces.js";
+import { announceGroups, buildStageSpaces, deleteAllSpaces, deleteSpaces, deleteStageSpaces, syncActiveStageRoles } from "./groupSpaces.js";
 import { groupLabel } from "../services/tournament/groupNames.js";
 import { isBotCaptain } from "../services/tournament/testMode.js";
 import { getSchedule, scheduleText } from "../services/tournament/schedule.js";
@@ -350,7 +350,11 @@ export function attachTournamentDiscord(client) {
         queueRoles(tournament.id, () => deleteStageSpaces(client, tournament.id, tournament.guild_id, stageId));
     });
     tournamentEvents.on("stageReady", ({ tournament, stageId }) => {
-        queueRoles(tournament.id, () => buildStageSpaces(client, tournament.id, tournament.guild_id, stageId));
+        queueRoles(tournament.id, async () => {
+            await buildStageSpaces(client, tournament.id, tournament.guild_id, stageId);
+            // Captains hear where their group is once its channels exist.
+            await announceGroups(client, tournament.id, tournament.guild_id, stageId).catch(error => console.error("[tournament] Groups announcement failed:", error.message));
+        });
     });
 
     tournamentEvents.on("roster", ({ tournament, team }) => {

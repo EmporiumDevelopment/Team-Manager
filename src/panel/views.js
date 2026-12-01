@@ -671,6 +671,12 @@ function teamCard(guild, t, team, names, blocked, openId = null) {
   <button>${team.vip ? "Remove VIP ticket" : "Give VIP ticket"}</button>
 </form>`;
     }
+    if (team.status === "waitlisted" && !["completed", "cancelled"].includes(t.status)) {
+        controls += `<form method="post" action="${url}/priority" class="inline-form">
+  <input type="hidden" name="first" value="${team.queue_priority_at ? 0 : 1}">
+  <button>${team.queue_priority_at ? "Back to normal waitlist order" : "Next in line for a free spot"}</button>
+</form>`;
+    }
     if (!active) {
         controls += `<form method="post" action="${url}/delete" class="inline-form" data-confirm="Delete the application from ${h(team.name)} for good?">
   <button class="danger">Delete application</button></form>`;
@@ -922,18 +928,45 @@ export function groupPage({ ctx, t, detail }) {
 
 const CHECKIN_STATES = { in: ["Checked in", "ok"], waiting: ["Waiting", "pending"], late: ["Missed", "bad"], none: ["Not part of check-in", "draft"] };
 
-export function checkinPage({ ctx, t, state }) {
+export function checkinPage({ ctx, t, state, plan = new Map(), queue = [] }) {
     const { stage, groups, counts, waitlisted } = state;
     const url = `${base(ctx.guild, t)}/stages/${stage.id}/checkin`;
     const status = stage.checkin_status;
+    const anySent = groups.some(g => g.checkin_opened_at || g.checkin_send_at);
+    const firstOpen = groups.find(g => !g.checkin_opened_at && !g.checkin_send_at);
+    const groupState = g => {
+        const p = plan.get(g.id) ?? {};
+        if (g.checkin_opened_at) {
+            const deadline = Number(g.checkin_deadline ?? stage.checkin_deadline);
+            return deadline > Date.now() ? `Open until ${formatTime(deadline)}` : "Closed";
+        }
+        if (g.checkin_send_at) return `Scheduled for ${formatTime(g.checkin_send_at)}`;
+        if (!p.gameAt) return "No date on the schedule: send it by hand";
+        if (!anySent) return `Waits for the first check-in (then opens ${formatTime(p.opensAt)})`;
+        return Number(t.auto_checkin ?? 1) ? `Opens ${formatTime(p.opensAt)}` : "Automatic check-in is off";
+    };
+    const planCard = `<section class="card"><h2>Groups</h2>
+  <div class="scroll"><table class="compact"><thead><tr><th>Group</th><th>First game</th><th>Check-in</th></tr></thead><tbody>
+  ${groups.map(g => `<tr><td>${groupDot(stage, g)}${h(groupLabel(stage, g))}</td><td class="muted">${plan.get(g.id)?.gameAt ? h(formatTime(plan.get(g.id).gameAt)) : "Not on the schedule"}</td><td>${h(groupState(g))}</td></tr>`).join("")}
+  </tbody></table></div>
+  <p class="muted small">Send the first check-in yourself. After that each group's opens ${h(t.checkin_open_hours ?? 24)} h before its first game and lasts ${h(t.checkin_window_hours ?? 18)} h; replacements get ${h(t.checkin_replace_minutes ?? 60)} minutes (Settings).</p>
+</section>
+<section class="card"><h2>Next in line</h2>${queue.length
+        ? `<ol class="plain">${queue.map(q => `<li>${h(q.name)} <span class="muted">[${h(q.tag)}]</span>${q.queue_priority_at ? ` ${badge("Put first", "vip")}` : q.vip ? ` ${badge("VIP", "vip")}` : ""}</li>`).join("")}</ol>
+  <p class="muted small">Teams that miss check-in are replaced from here, in this order${stage.stage_order === 1 ? "" : " (only in the first stage)"}. Put a waitlisted team first from Registrations.</p>`
+        : `<p class="muted small">The waitlist is empty, so missed spots stay open.</p>`}</section>`;
+    const groupPicks = `<fieldset class="check-list"><legend class="muted small">Groups</legend>${groups.map(g => `<label class="check"><input type="checkbox" name="group_ids" value="${g.id}"${g === (firstOpen ?? groups[0]) ? " checked" : ""}> ${h(groupLabel(stage, g))}</label>`).join("")}</fieldset>`;
     const sendForm = `<form method="post" action="${url}/open" class="stack">
+    ${groupPicks}
     <label>Message (game times, dates, anything captains need)<textarea name="text" rows="7" maxlength="3000" required placeholder="e.g. Group stage, Saturday 7 Dec&#10;Game 1 at 19:00 (Erangel), game 2 at 19:40 (Miramar)&#10;Room details are posted here 10 minutes before each game.">${h(stage.checkin_text ?? "")}</textarea></label>
     <div class="grid-form pair">
       <label>Check-in deadline (${h(zoneLabel())})<input type="datetime-local" name="deadline" value="${h(toInput(stage.checkin_deadline))}" required></label>
-      <label>Replacement window (minutes)<input type="number" name="replacement_minutes" min="5" max="1440" value="${h(stage.checkin_replacement_minutes ?? 30)}"></label>
+      <label>Replacement window (minutes)<input type="number" name="replacement_minutes" min="5" max="1440" value="${h(t.checkin_replace_minutes ?? 60)}"></label>
+      <label>Send at (${h(zoneLabel())}, empty = now)<input type="datetime-local" name="send_at"></label>
     </div>
     <label class="check"><input type="checkbox" name="auto" value="1"${stage.checkin_auto === 0 ? "" : " checked"}> Remove teams automatically when they miss the deadline</label>
-    <div><button class="primary" ${status === "none" ? "" : `data-confirm-button="Send check-in again? Everyone in this stage has to check in again."`}>${status === "none" ? "Send check-in" : "Send again (resets check-ins)"}</button></div>
+    <div><button class="primary">Send check-in</button></div>
+    <p class="muted small">Teams in a group that already had check-in have to check in again.</p>
   </form>`;
     const controls = status === "none" ? "" : `<section class="card">
   <div class="row-between"><h2>Check-in ${badge(status === "open" ? "Open" : "Closed", status === "open" ? "registration" : "closed")}</h2>
@@ -954,7 +987,7 @@ export function checkinPage({ ctx, t, state }) {
     <form method="post" action="${url}/auto" class="inline-form"><input type="hidden" name="auto" value="${stage.checkin_auto ? 0 : 1}"><button>${stage.checkin_auto ? "Turn automatic removal off" : "Turn automatic removal on"}</button></form>
   </div>
 </section>`;
-    const groupCards = status === "none" ? "" : groups.map(g => `<section class="card">
+    const groupCards = status === "none" ? "" : groups.filter(g => g.entries.some(e => e.row)).map(g => `<section class="card">
   <h2>${groupDot(stage, g)}${h(groupLabel(stage, g))} <span class="muted small">${g.entries.filter(e => e.state === "in").length}/${g.entries.length} checked in</span></h2>
   <div class="scroll"><table class="compact"><thead><tr><th>Team</th><th>Status</th><th>Deadline</th><th></th></tr></thead><tbody>
   ${g.entries.map(({ team, row, state: st }) => `<tr>
@@ -969,9 +1002,10 @@ export function checkinPage({ ctx, t, state }) {
   </tbody></table></div>
 </section>`).join("");
     const body = `<h1>Check-in · ${h(stage.name)}</h1>
-<p class="muted small">Posts the message with a Check in button in every group's announcements channel and pings the group. Teams that miss the deadline are removed and the next waitlisted team (VIP first) takes the spot in the same group with its own window to check in.</p>
+<p class="muted small">Posts the message with a Check in button in the group's announcements channel and pings the group. Teams that miss the deadline are removed and the next team in line takes the spot in the same group with its own short window to check in.</p>
 ${controls}
-<section class="card"><h2>${status === "none" ? "Send check-in" : "Send again"}</h2>${sendForm}</section>
+<div class="split"><div class="grow">${planCard}</div>
+<aside class="side"><section class="card"><h2>${anySent ? "Send check-in by hand" : "Send the first check-in"}</h2>${sendForm}</section></aside></div>
 ${groupCards}`;
     return tournamentLayout({
         ctx, t, active: "groups", title: "Check-in",
@@ -1248,6 +1282,17 @@ export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
     <form method="post" action="${base(ctx.guild, t)}/channels"><button>Create channels</button></form>
   </section>
   ${visibilityCard(ctx.guild, t, roles)}
+  <section class="card">
+    <h2>Automatic check-in</h2>
+    <p class="muted small">After you send the first check-in, every other group's check-in opens by itself before its first game on the schedule, so the schedule needs dates. Teams that miss it are replaced by the next team in line, who gets a short window.</p>
+    <form method="post" action="${base(ctx.guild, t)}/checkin-settings" class="stack">
+      <label class="check"><input type="checkbox" name="enabled" value="1"${Number(t.auto_checkin ?? 1) ? " checked" : ""}> Open later check-ins automatically</label>
+      <label>Opens (hours before the first game)<input type="number" name="open_hours" min="1" max="168" value="${h(t.checkin_open_hours ?? 24)}" required></label>
+      <label>Lasts (hours)<input type="number" name="window_hours" min="1" max="168" value="${h(t.checkin_window_hours ?? 18)}" required></label>
+      <label>Replacements get (minutes)<input type="number" name="replace_minutes" min="5" max="1440" value="${h(t.checkin_replace_minutes ?? 60)}" required></label>
+      <button>Save</button>
+    </form>
+  </section>
   ${scheduleCard(ctx.guild, t)}
   <section class="card">
     <h2>Results channel</h2>

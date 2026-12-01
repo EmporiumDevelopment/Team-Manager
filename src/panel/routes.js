@@ -26,7 +26,8 @@ import { sendTournamentLog, logChannelProblem } from "../tournament/log.js";
 import { buildStageSpaces, deleteAllSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
 import { clearCaptainRoles } from "../tournament/captainRoles.js";
 import {
-    closeCheckIn, extendCheckIn, getCheckInState, openCheckIn, replaceTeam, setCheckedIn, setCheckInAuto,
+    checkInPlan, closeCheckIn, extendCheckIn, getCheckInState, openCheckIn, replaceTeam, replacementQueue, setCheckedIn, setCheckInAuto,
+    setCheckInSettings, setQueuePriority,
 } from "../services/tournament/checkin.js";
 import { postCheckInMessages } from "../tournament/checkin.js";
 import {
@@ -715,6 +716,17 @@ export function guildRouter(client) {
         throw new TournamentError("Unknown action.");
     }));
 
+    tournament.post("/teams/:teamId/priority", action(async req => {
+        const team = await requireTeam(req.t.id, req.params.teamId);
+        const first = req.body.first === "1";
+        await setQueuePriority(req.t, team.id, first);
+        log(req, first ? `⏭️ **${team.name}** put first in line to replace a team that misses check-in (${req.t.name})` : `⏭️ **${team.name}** back in the normal waitlist order (${req.t.name})`);
+        return { ok: first ? `${team.name} is next in line for a free spot.` : `${team.name} is back in the normal waitlist order.` };
+    }));
+    tournament.post("/checkin-settings", (req, res, next) => { req.backPath = "/settings"; next(); }, action(async req => {
+        await setCheckInSettings(req.t, { enabled: req.body.enabled === "1", openHours: req.body.open_hours, windowHours: req.body.window_hours, replaceMinutes: req.body.replace_minutes });
+        return { ok: "Check-in settings saved." };
+    }));
     tournament.post("/teams/:teamId/vip", action(async req => {
         const team = await requireTeam(req.t.id, req.params.teamId);
         const vip = req.body.vip === "1";
@@ -895,7 +907,8 @@ export function guildRouter(client) {
 
     tournament.get("/stages/:stageId/checkin", async (req, res, next) => {
         try {
-            res.send(views.checkinPage({ ctx: req.ctx, t: req.t, state: await getCheckInState(req.t, req.params.stageId) }));
+            const state = await getCheckInState(req.t, req.params.stageId);
+            res.send(views.checkinPage({ ctx: req.ctx, t: req.t, state, plan: await checkInPlan(req.t, state.stage), queue: await replacementQueue(req.t, 5) }));
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
             next(error);
@@ -912,12 +925,15 @@ export function guildRouter(client) {
     };
 
     tournament.post("/stages/:stageId/checkin/open", checkinBack, action(async req => {
-        await openCheckIn(req.t, req.params.stageId, {
-            text: req.body.text, deadline: deadlineFrom(req.body.deadline),
-            replacementMinutes: req.body.replacement_minutes || 30, auto: req.body.auto === "1",
+        const groupIds = [req.body.group_ids ?? []].flat().flatMap(v => String(v).split(",")).map(Number).filter(Boolean);
+        if (!groupIds.length) throw new TournamentError("Pick at least one group.");
+        const sendAt = req.body.send_at ? deadlineFrom(req.body.send_at) : null;
+        const result = await openCheckIn(req.t, req.params.stageId, {
+            text: req.body.text, deadline: deadlineFrom(req.body.deadline), groupIds, sendAt,
+            replacementMinutes: req.body.replacement_minutes || req.t.checkin_replace_minutes || 60, auto: req.body.auto === "1",
         });
-        log(req, `📋 Check-in sent for **${req.t.name}**`);
-        return { ok: "Check-in sent to every group." };
+        log(req, result.scheduled ? `📋 Check-in for **${req.t.name}** scheduled` : `📋 Check-in sent for **${req.t.name}**`);
+        return { ok: result.scheduled ? "Check-in scheduled. It's sent by itself at that time." : `Check-in sent to ${result.groups} group${result.groups === 1 ? "" : "s"}.` };
     }));
 
     tournament.post("/stages/:stageId/checkin/extend", checkinBack, action(async req => {

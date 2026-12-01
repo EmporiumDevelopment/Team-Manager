@@ -1,4 +1,4 @@
-import { ChannelType, PermissionFlagsBits as P } from "discord.js";
+import { ChannelType, EmbedBuilder, PermissionFlagsBits as P } from "discord.js";
 import { getTournament } from "../services/tournament/tournaments.js";
 import { listTeams } from "../services/tournament/teams.js";
 import { getStructure, groupChannelIds, setGroupSpace, setStageCategory } from "../services/tournament/draw.js";
@@ -173,6 +173,37 @@ export async function syncStageRoles(client, tournamentId, guildId, stageId) {
         await sendTournamentLog(client, t.guild_id, `⚠️ Group roles for **${t.name}**: ${[...new Set(problems)].slice(0, 5).join("; ")}`);
     }
     return `${added} captain role${added === 1 ? "" : "s"} given, ${removed} removed`;
+}
+
+// After a draw: tells the captains in the tournament's announcements channel (pinging the
+// captain role) that the groups are out, where their group's channels are, and to
+// watch them for check-in and game updates.
+export async function announceGroups(client, tournamentId, guildId, stageId) {
+    const { t, guild } = await context(client, tournamentId, guildId);
+    if (!t?.announce_channel_id || !guild) return false;
+    const channel = await client.channels.fetch(t.announce_channel_id).catch(() => null);
+    const stage = (await getStructure(t.id)).find(s => s.id === Number(stageId));
+    if (!channel?.send || !stage?.groups.length) return false;
+    const teams = new Map((await listTeams(t.id)).map(team => [team.id, team]));
+    const lines = stage.groups.map(group => {
+        const names = group.teamIds.map(id => teams.get(id)?.name).filter(Boolean);
+        return `**${groupLabel(stage, group)}**${group.announce_channel_id ? ` · <#${group.announce_channel_id}>` : ""}
+${names.join(", ") || "*no teams*"}`;
+    });
+    const embed = new EmbedBuilder()
+        .setColor(0x9D00FF)
+        .setTitle(`🎲 ${stage.name}: the groups are out · ${t.name}`.slice(0, 256))
+        .setDescription([
+            `Captains, your group has its own channels${stage.category_id ? ` under <#${stage.category_id}>` : ""}: announcements, results, room ID and chat. Only your group can see them.`,
+            "",
+            "👀 **Keep an eye on your group's announcements channel.** Check-in is posted there before your games (teams that don't check in lose their spot), along with game times and any updates.",
+            "",
+            ...lines,
+        ].join("\n").slice(0, 4096))
+        .setTimestamp();
+    const role = t.captain_role_id && guild.roles.cache.has(t.captain_role_id) ? t.captain_role_id : null;
+    await channel.send({ content: role ? `<@&${role}>` : undefined, allowedMentions: { roles: role ? [role] : [] }, embeds: [embed] });
+    return true;
 }
 
 // Deletes the given channels, then categories, then roles (missing ones are skipped).

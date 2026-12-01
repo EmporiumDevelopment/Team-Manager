@@ -1,6 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags } from "discord.js";
 import { getTournament } from "../services/tournament/tournaments.js";
-import { checkInByCaptain, getCheckInState, processCheckIns, setGroupCheckInMessage } from "../services/tournament/checkin.js";
+import { checkInByCaptain, getCheckInState, processAutoCheckIns, processCheckIns, setGroupCheckInMessage } from "../services/tournament/checkin.js";
 import { groupLabel } from "../services/tournament/groupNames.js";
 import { q, TournamentError } from "../services/tournament/db.js";
 import { tournamentEvents } from "../services/tournament/events.js";
@@ -22,7 +22,11 @@ export function isCheckInInteraction(customId) {
 
 function checkInMessage(t, state, group) {
     const { stage } = state;
-    const open = stage.checkin_status === "open";
+    // Each group has its own deadline (older check-ins used the stage's).
+    const deadline = Number(group.checkin_deadline ?? stage.checkin_deadline);
+    const open = stage.checkin_status === "open" && (deadline > Date.now() || group.entries.some(e => e.state === "waiting"));
+    const text = group.checkin_text ?? (group.checkin_opened_at ? "" : stage.checkin_text ?? "");
+    const gameLine = group.checkin_game_at ? `🎮 Your games start **${ts(group.checkin_game_at, "F")}** (${ts(group.checkin_game_at, "R")}).` : "";
     const lines = group.entries.map(({ team, row, state: s }) => {
         const mark = s === "in" ? "✅" : s === "late" ? "❌" : "⏳";
         const extra = row?.is_replacement && s !== "in" ? ` · moved up from the waitlist, check in ${ts(row.deadline, "R")}` : "";
@@ -33,10 +37,11 @@ function checkInMessage(t, state, group) {
         .setColor(COLOUR)
         .setTitle(`Check-in · ${groupLabel(stage, group)} · ${t.name}`.slice(0, 256))
         .setDescription([
-            stage.checkin_text ?? "",
+            text,
+            gameLine,
             "",
             open
-                ? `**Check in before ${ts(stage.checkin_deadline, "F")}** (${ts(stage.checkin_deadline, "R")}). Teams that don't check in lose their spot to the waitlist.`
+                ? `**Check in before ${ts(deadline, "F")}** (${ts(deadline, "R")}). Teams that don't check in lose their spot to the next team in line.`
                 : "**Check-in is closed.**",
             "",
             `**Teams (${checked}/${group.entries.length} checked in)**`,
@@ -50,13 +55,15 @@ function checkInMessage(t, state, group) {
     return { embeds: [embed], components: [new ActionRowBuilder().addComponents(button)] };
 }
 
-// Posts a fresh check-in message in every group (deleting older ones), pinging the role.
-export async function postCheckInMessages(client, tournamentId, guildId, stageId) {
+// Posts a fresh check-in message in each group whose check-in is open (or only the
+// given groups), deleting older ones and pinging the group's role.
+export async function postCheckInMessages(client, tournamentId, guildId, stageId, { groupIds = null } = {}) {
     const t = await getTournament(tournamentId, guildId);
     if (!t) return;
     const state = await getCheckInState(t, stageId);
     const missing = [];
-    for (const group of state.groups) {
+    const targets = state.groups.filter(g => (groupIds ? groupIds.includes(g.id) : g.entries.some(e => e.row)));
+    for (const group of targets) {
         const channel = group.announce_channel_id ? await client.channels.fetch(group.announce_channel_id).catch(() => null) : null;
         if (!channel) { missing.push(groupLabel(state.stage, group)); continue; }
         if (group.checkin_message_id) await channel.messages.delete(group.checkin_message_id).catch(() => {});
@@ -67,9 +74,11 @@ export async function postCheckInMessages(client, tournamentId, guildId, stageId
         });
         await setGroupCheckInMessage(group.id, sent.id);
     }
+    const names = targets.map(g => groupLabel(state.stage, g)).join(", ");
+    const deadline = Math.max(...targets.map(g => Number(g.checkin_deadline ?? state.stage.checkin_deadline) || 0));
     await sendTournamentLog(client, t.guild_id, missing.length
-        ? `⚠️ Check-in for **${t.name}** · ${state.stage.name} sent, but these groups have no announcements channel: ${missing.join(", ")}. Use Create / repair on the stage page, then Repost.`
-        : `📋 Check-in sent for **${t.name}** · ${state.stage.name}, deadline ${ts(state.stage.checkin_deadline, "F")}.`);
+        ? `⚠️ Check-in for **${t.name}** · ${names} sent, but these groups have no announcements channel: ${missing.join(", ")}. Use Create / repair on the stage page, then Repost.`
+        : `📋 Check-in sent for **${t.name}** · ${names}, deadline ${ts(deadline, "F")}.`);
 }
 
 export async function refreshCheckInMessages(client, tournamentId, guildId, stageId) {
@@ -100,15 +109,29 @@ export async function handleCheckInInteraction(interaction) {
     }
 }
 
+// Pings the replacement's captain in the group's announcements channel: they have to
+// check in fast so the games aren't held up.
+export async function announceReplacement(client, { groupId, removed, replacement, deadline }) {
+    const [group] = await q(null, "SELECT announce_channel_id FROM tournament_groups WHERE id = ?", [groupId]);
+    const channel = group?.announce_channel_id ? await client.channels.fetch(group.announce_channel_id).catch(() => null) : null;
+    if (!channel?.send || !replacement) return;
+    const captain = replacement.captain_discord_id;
+    const until = deadline ? ` You have until ${ts(deadline, "t")} (${ts(deadline, "R")}), or the spot goes to the next team.` : "";
+    await channel.send({
+        content: `<@${captain}> **${replacement.name}** takes the place of **${removed.name}**, who didn't check in. **Check in ASAP** with the button on the check-in message above.${until}`,
+        allowedMentions: { users: [captain] },
+    });
+}
+
 // ---------- wiring ----------
 
 export function attachCheckIn(client) {
     const timers = new Map();
-    tournamentEvents.on("checkin", ({ tournament, stageId, kind }) => {
+    tournamentEvents.on("checkin", ({ tournament, stageId, kind, groupIds = null }) => {
         const run = kind === "opened"
-            ? () => postCheckInMessages(client, tournament.id, tournament.guild_id, stageId)
+            ? () => postCheckInMessages(client, tournament.id, tournament.guild_id, stageId, { groupIds })
             : () => refreshCheckInMessages(client, tournament.id, tournament.guild_id, stageId);
-        const key = `${stageId}:${kind}`;
+        const key = `${stageId}:${kind}:${groupIds?.join(",") ?? ""}`;
         clearTimeout(timers.get(key));
         timers.set(key, setTimeout(() => {
             timers.delete(key);
@@ -118,6 +141,14 @@ export function attachCheckIn(client) {
         }, kind === "opened" ? 0 : 1500));
     });
 
+    // Scheduled first check-ins, then every later group's check-in from the schedule.
+    addScheduledJob(async (jobClient, now) => {
+        for (const action of await processAutoCheckIns(now)) {
+            const label = groupLabel(action.stage, action.group);
+            await sendTournamentLog(jobClient, action.tournament.guild_id, `📋 ${action.scheduled ? "Scheduled" : "Automatic"} check-in opened for **${action.tournament.name}** · ${label}, deadline ${ts(action.deadline, "F")}.`);
+        }
+    });
+
     addScheduledJob(async (jobClient, now) => {
         for (const action of await processCheckIns(now)) {
             const { tournament: t } = action;
@@ -125,6 +156,7 @@ export function attachCheckIn(client) {
                 await sendTournamentLog(jobClient, t.guild_id, `📋 Check-in for **${t.name}** is closed.`);
             } else if (action.removed) {
                 await sendTournamentLog(jobClient, t.guild_id, `⏱️ **${action.removed.name}** missed the check-in for **${t.name}** and was removed.${action.replacement ? ` **${action.replacement.name}** moved up from the waitlist into its spot.` : " The waitlist is empty, so the spot stays open."}`);
+                if (action.replacement) await announceReplacement(jobClient, action).catch(error => console.error("[tournament] Replacement announcement failed:", error.message));
             }
         }
     });

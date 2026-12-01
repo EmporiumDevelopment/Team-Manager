@@ -346,6 +346,21 @@ const COLUMNS = [
     ["tournament_stages", "checkin_replacement_minutes", "INT NOT NULL DEFAULT 30"],
     ["tournament_stages", "checkin_auto", "TINYINT NOT NULL DEFAULT 1"],
     ["tournament_groups", "checkin_message_id", "VARCHAR(30) DEFAULT NULL"],
+    // Check-in runs per group: when it opened (or is due to, for a scheduled first
+    // check-in), its deadline, the group's first game and its own message text.
+    ["tournament_groups", "checkin_opened_at", "BIGINT DEFAULT NULL"],
+    ["tournament_groups", "checkin_send_at", "BIGINT DEFAULT NULL"],
+    ["tournament_groups", "checkin_deadline", "BIGINT DEFAULT NULL"],
+    ["tournament_groups", "checkin_game_at", "BIGINT DEFAULT NULL"],
+    ["tournament_groups", "checkin_text", "TEXT DEFAULT NULL"],
+    // Automatic check-in after the first one: opens this long before a group's first
+    // game, lasts this long, and replacements get this many minutes.
+    ["tournaments", "auto_checkin", "TINYINT NOT NULL DEFAULT 1"],
+    ["tournaments", "checkin_open_hours", "INT NOT NULL DEFAULT 24"],
+    ["tournaments", "checkin_window_hours", "INT NOT NULL DEFAULT 18"],
+    ["tournaments", "checkin_replace_minutes", "INT NOT NULL DEFAULT 60"],
+    // Admin put this waitlisted team at the front of the replacement queue (when).
+    ["tournament_teams", "queue_priority_at", "BIGINT DEFAULT NULL"],
     // Test mode: real people register, the rest are generated bot teams.
     ["tournaments", "test_mode", "TINYINT NOT NULL DEFAULT 0"],
     ["tournament_teams", "is_bot", "TINYINT NOT NULL DEFAULT 0"],
