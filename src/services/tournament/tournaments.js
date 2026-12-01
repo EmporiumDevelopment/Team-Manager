@@ -2,6 +2,7 @@ import { q, placeholders, withTransaction, TournamentError } from "./db.js";
 import { emit } from "./events.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT, presetInfo, presetRules } from "./presets.js";
 import { parsePlacementPoints } from "./scoring.js";
+import { buildSchedule } from "./schedule.js";
 
 // Tournament records and their lifecycle:
 //   draft -> registration (sign-ups + roster edits open) -> closed -> in_progress -> completed
@@ -84,6 +85,8 @@ export async function createTournament(guildId, input, createdBy) {
         // MariaDB / MySQL can hand out the ID of a deleted tournament again; anything
         // still filed under that ID belongs to the old one, so clear it out.
         await purgeTournamentRows(conn, result.insertId);
+        // Every tournament starts with a schedule planned from its settings.
+        await buildSchedule(conn, { ...settings, id: result.insertId });
         return result.insertId;
     });
     return getTournament(id, guildId);
@@ -98,7 +101,8 @@ async function purgeTournamentRows(conn, tournamentId) {
         await q(conn, `DELETE FROM tournament_group_teams WHERE group_id IN (${placeholders(groups)})`, groups);
     }
     if (stages.length) await q(conn, `DELETE FROM tournament_checkins WHERE stage_id IN (${placeholders(stages)})`, stages);
-    for (const table of ["tournament_groups", "tournament_stages", "tournament_players", "tournament_roster_requests", "tournament_captain_grants", "tournament_teams"]) {
+    for (const table of ["tournament_groups", "tournament_stages", "tournament_players", "tournament_roster_requests", "tournament_captain_grants", "tournament_teams",
+        "tournament_schedule_slots", "tournament_schedule_days", "tournament_schedule_sections"]) {
         await q(conn, `DELETE FROM ${table} WHERE tournament_id = ?`, [tournamentId]);
     }
 }

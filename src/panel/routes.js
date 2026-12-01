@@ -35,6 +35,7 @@ import {
 import { imageSize, renderSheet, renderTeamList } from "../tournament/sheetRender.js";
 import { buildSheet, buildTeamList, postSheets, postTeamList } from "../tournament/sheetPost.js";
 import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
+import * as Schedule from "../services/tournament/schedule.js";
 import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams, setBotCheckInPercent } from "../services/tournament/testMode.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
@@ -344,6 +345,75 @@ export function guildRouter(client) {
     tournament.get("/messages", (req, res) => {
         res.send(views.messagesPage({ ctx: req.ctx, t: req.t, channels: textChannels(req.guild) }));
     });
+
+    // ---------- schedule ----------
+
+    const calBack = (req, res, next) => { req.backPath = "/calendar"; next(); };
+
+    tournament.get("/calendar", async (req, res) => {
+        const schedule = await Schedule.getSchedule(req.t);
+        const names = await memberNames(req.guild, schedule.flatMap(s => s.days.flatMap(d => d.slots.map(x => x.user_id))));
+        res.send(views.schedulePage({ ctx: req.ctx, t: req.t, schedule, names, me: req.user.id }));
+    });
+    tournament.post("/calendar/rebuild", calBack, action(async req => {
+        await Schedule.rebuildSchedule(req.t);
+        log(req, `📅 Schedule for **${req.t.name}** rebuilt from its settings`);
+        return { ok: "Schedule planned again from the settings." };
+    }));
+    tournament.post("/calendar/options", calBack, action(async req => {
+        await Schedule.setScheduleOptions(req.t, { note: req.body.note, showStaff: req.body.show_staff === "1" });
+        return { ok: "Saved." };
+    }));
+    tournament.post("/calendar/dates", calBack, action(async req => {
+        let first;
+        try { first = fromInput(req.body.first); } catch (error) { throw new TournamentError(error.message); }
+        const count = await Schedule.fillDates(req.t, first);
+        return { ok: `Dated ${count} match day${count === 1 ? "" : "s"}.` };
+    }));
+    tournament.post("/calendar/sections", calBack, action(async req => {
+        await Schedule.addSection(req.t, req.body.name);
+        return { ok: "Section added." };
+    }));
+    tournament.post("/calendar/sections/:id", calBack, action(async req => {
+        await Schedule.updateSection(req.t, req.params.id, { name: req.body.name, lines: req.body.lines, live: req.body.live === "1" });
+        return { ok: "Section saved." };
+    }));
+    tournament.post("/calendar/sections/:id/delete", calBack, action(async req => {
+        await Schedule.deleteSection(req.t, req.params.id);
+        return { ok: "Section removed." };
+    }));
+    tournament.post("/calendar/sections/:id/days", calBack, action(async req => {
+        await Schedule.addDay(req.t, req.params.id);
+        return { ok: "Match day added." };
+    }));
+    tournament.post("/calendar/days/:id", calBack, action(async req => {
+        let startsAt;
+        try { startsAt = fromInput(req.body.starts_at); } catch (error) { throw new TournamentError(error.message); }
+        await Schedule.updateDay(req.t, req.params.id, { startsAt, label: req.body.label });
+        return { ok: "Match day saved." };
+    }));
+    tournament.post("/calendar/days/:id/delete", calBack, action(async req => {
+        await Schedule.deleteDay(req.t, req.params.id);
+        return { ok: "Match day removed." };
+    }));
+    tournament.post("/calendar/days/:id/slots", calBack, action(async req => {
+        await Schedule.addSlot(req.t, req.params.id, String(req.body.role ?? ""));
+        return { ok: "Slot added." };
+    }));
+    tournament.post("/calendar/slots/:id/delete", calBack, action(async req => {
+        await Schedule.removeSlot(req.t, req.params.id);
+        return { ok: "Slot removed." };
+    }));
+    tournament.post("/calendar/slots/:id/claim", calBack, action(async req => {
+        const { role, day } = await Schedule.claimSlot(req.t, req.params.id, req.user.id);
+        log(req, `📅 Claimed **${role}** for ${day} (${req.t.name})`);
+        return { ok: `You're ${role.toLowerCase()} for ${day}.` };
+    }));
+    tournament.post("/calendar/slots/:id/release", calBack, action(async req => {
+        const { role, day, userId } = await Schedule.releaseSlot(req.t, req.params.id);
+        log(req, userId === req.user.id ? `📅 Left **${role}** for ${day} (${req.t.name})` : `📅 Took <@${userId}> off **${role}** for ${day} (${req.t.name})`);
+        return { ok: "Slot released." };
+    }));
 
     // ---------- rules & information embeds ----------
 

@@ -7,6 +7,7 @@ import { formatTime, toInput, zoneLabel } from "./time.js";
 import { ignHasTag } from "../services/tournament/rules.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT } from "../services/tournament/presets.js";
 import { icon } from "./icons.js";
+import { ROLES as SCHEDULE_ROLES, formatDay } from "../services/tournament/schedule.js";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -84,6 +85,7 @@ ${navLink(url, "squares-four", "Overview", active === "overview")}
 ${navLink(`${url}/teams`, "users-three", "Registrations", active === "teams", count(nav.pending))}
 ${navLink(`${url}/requests`, "pencil-simple-line", "Roster changes", active === "requests", count(nav.requests))}
 ${navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups")}
+${navLink(`${url}/calendar`, "calendar-blank", "Schedule", active === "calendar")}
 ${navLink(`${url}/messages`, "chat-circle-text", "Discord messages", active === "messages")}
 ${navLink(`${url}/settings`, "gear-six", "Settings", active === "settings")}
 ${t.test_mode ? navLink(`${url}/test`, "list-checks", "Test tools", active === "test") : ""}`;
@@ -318,6 +320,69 @@ export function sheetEditorPage({ user, guild, flash, template }) {
   <button class="primary">Save &amp; update preview</button>
 </form>`}</aside></div>`;
     return layout({ title: template.name, user, guild, flash, crumbs: [[guild.name, base(guild)], ["Results sheets", `${base(guild)}/sheets`], [template.name]], nav: guildNav(guild, "sheets"), body });
+}
+
+// ---------- tournament: schedule ----------
+
+export function schedulePage({ ctx, t, schedule, names, me }) {
+    const url = `${base(ctx.guild, t)}/calendar`;
+    const who = id => h(names.get(id) ?? "unknown member");
+    const slotChip = slot => {
+        if (slot.user_id) {
+            const mine = slot.user_id === me;
+            return `<form method="post" action="${url}/slots/${slot.id}/release" class="slot taken${mine ? " mine" : ""}"${mine ? "" : ` data-confirm="Take ${who(slot.user_id)} off this slot?"`}>
+  <span>${who(slot.user_id)}</span><button class="link small" title="Release">${mine ? "Leave" : "Remove"}</button></form>`;
+        }
+        return `<div class="slot open"><form method="post" action="${url}/slots/${slot.id}/claim"><button class="small">Claim</button></form>
+  <form method="post" action="${url}/slots/${slot.id}/delete"><button class="link small" title="Remove this slot" aria-label="Remove slot">×</button></form></div>`;
+    };
+    const dayRow = (day, i) => {
+        const roles = Object.entries(SCHEDULE_ROLES).map(([role, label]) => {
+            const slots = day.slots.filter(s => s.role === role);
+            return slots.length ? `<div class="slot-role"><span class="muted small">${h(label)}</span>${slots.map(slotChip).join("")}</div>` : "";
+        }).join("");
+        const open = day.slots.filter(s => !s.user_id).length;
+        return `<div class="schedule-day">
+  <div class="day-head">
+    <form method="post" action="${url}/days/${day.id}" class="day-form">
+      <input type="datetime-local" name="starts_at" value="${h(toInput(day.starts_at))}" aria-label="Date and time">
+      <input name="label" value="${h(day.label ?? "")}" maxlength="100" placeholder="Label, e.g. host emoji" aria-label="Label">
+      <button class="small">Save</button></form>
+    <span class="muted small">${day.starts_at ? h(formatDay(day.starts_at)) : `Day ${i + 1}, no date yet`} · ${open ? `${open} open` : "fully staffed"}</span>
+    <form method="post" action="${url}/days/${day.id}/delete" data-confirm="Remove this match day and its staff slots?" class="push-right"><button class="link small danger-text">Remove day</button></form>
+  </div>
+  <div class="slot-roles">${roles}</div>
+  <form method="post" action="${url}/days/${day.id}/slots" class="day-form"><select name="role" aria-label="Role">${Object.entries(SCHEDULE_ROLES).map(([v, l]) => `<option value="${v}">${h(l)}</option>`).join("")}</select><button class="small">Add slot</button></form></div>`;
+    };
+    const section = s => `<section class="card">
+  <form method="post" action="${url}/sections/${s.id}" class="stack">
+    <div class="row-between"><input name="name" value="${h(s.name)}" maxlength="60" class="title-input" aria-label="Section name">
+      <label class="check"><input type="checkbox" name="live" value="1"${s.live ? " checked" : ""}> Live streamed</label></div>
+    <textarea name="lines" rows="3" maxlength="600" placeholder="One line each, e.g. 18 teams + 2 vips / lobby">${h(s.info_lines ?? "")}</textarea>
+    <div class="actions"><button class="small">Save section</button></div>
+  </form>
+  <div class="schedule-days">${s.days.map(dayRow).join("")}</div>
+  <div class="actions"><form method="post" action="${url}/sections/${s.id}/days"><button class="small">Add match day</button></form>
+    <form method="post" action="${url}/sections/${s.id}/delete" data-confirm="Remove ${h(s.name)} and its match days from the schedule?"><button class="small danger">Remove section</button></form></div>
+</section>`;
+    const mine = schedule.flatMap(s => s.days.flatMap(d => d.slots.filter(x => x.user_id === me).map(x => `${SCHEDULE_ROLES[x.role]} · ${s.name} · ${d.starts_at ? formatDay(d.starts_at) : "no date yet"}`)));
+    const body = `<div class="row-between"><h1>Schedule</h1>
+  <form method="post" action="${url}/rebuild" data-confirm="Plan the schedule again from the tournament's settings? Every section, date and staff claim is replaced."><button class="small">Rebuild from settings</button></form></div>
+<p class="muted small">Shown under the information message in Discord (it updates when you change anything here). Staff: claim the slots you'll cover; every match day needs a host, a spectator and a results person, and you can add more (e.g. 3 spectators, 2 streamers).${t.info_message_id ? "" : ` The information message isn't posted yet: post it under <a href="${base(ctx.guild, t)}/messages">Discord messages</a>.`}</p>
+<div class="split">
+<div class="grow">${schedule.map(section).join("") || `<section class="card"><p class="muted">No schedule yet.</p></section>`}
+  <section class="card"><h2>Add a section</h2><form method="post" action="${url}/sections" class="inline-form"><input name="name" maxlength="60" placeholder="e.g. Quarter finals" required><button>Add</button></form></section>
+</div>
+<aside class="side">
+  <section class="card"><h2>Your slots</h2>${mine.length ? `<ul class="plain">${mine.map(m => `<li>${h(m)}</li>`).join("")}</ul>` : `<p class="muted small">You haven't claimed anything yet.</p>`}</section>
+  <section class="card"><h2>Dates</h2><p class="muted small">Give the first match day; the rest follow one a day, in order, at the same time (${h(zoneLabel())}). Change single days after.</p>
+    <form method="post" action="${url}/dates" class="stack"><input type="datetime-local" name="first" required aria-label="First match day"><button>Fill in dates</button></form></section>
+  <section class="card"><h2>Display</h2><form method="post" action="${url}/options" class="stack">
+    <label>Note under the schedule<input name="note" maxlength="200" value="${h(t.schedule_note ?? "")}" placeholder="Games start at 20:00 CET every day!"></label>
+    <label class="check"><input type="checkbox" name="show_staff" value="1"${t.schedule_show_staff ? " checked" : ""}> List the staff for each day</label>
+    <button>Save</button></form></section>
+</aside></div>`;
+    return tournamentLayout({ ctx, t, active: "calendar", title: "Schedule", body });
 }
 
 // ---------- tournament: overview ----------

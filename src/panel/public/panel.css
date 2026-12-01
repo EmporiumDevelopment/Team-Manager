@@ -370,3 +370,25 @@ fieldset.card legend { font-weight: 600; font-size: .95rem; padding: 0 .4rem; }
 input[type="color"] { height: 2.4rem; padding: .2rem; }
 
 .inline-form.tight { margin-top: 0; flex-wrap: nowrap; }
+
+/* schedule */
+.schedule-days { margin-top: 8px; }
+.schedule-day { border-top: 1px solid var(--line); padding: 14px 0; display: grid; gap: 10px; }
+.schedule-day .day-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.day-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+.day-form input, .day-form select { width: auto; }
+.day-form input[name=label] { width: 200px; }
+.push-right { margin: 0 0 0 auto; }
+.slot-roles { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; }
+.slot-role { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.slot-role > .muted { min-width: 72px; }
+.slot { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.slot.taken { padding: 2px 8px; border: 1px solid var(--line-strong); border-radius: 999px; }
+.slot.taken.mine { border-color: var(--accent); }
+.slot form { margin: 0; }
+button.link { background: none; border: 0; padding: 0 2px; color: inherit; opacity: .7; cursor: pointer; }
+button.link:hover { opacity: 1; }
+.danger-text { color: #f87171; }
+input.short { max-width: 180px; }
+input.title-input { font-weight: 600; max-width: 280px; }
+ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }

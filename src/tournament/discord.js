@@ -8,6 +8,7 @@ import { syncAllCaptainRoles, syncTeamCaptainRole } from "./captainRoles.js";
 import { buildStageSpaces, deleteAllSpaces, deleteSpaces, deleteStageSpaces, syncActiveStageRoles } from "./groupSpaces.js";
 import { groupLabel } from "../services/tournament/groupNames.js";
 import { isBotCaptain } from "../services/tournament/testMode.js";
+import { getSchedule, scheduleText } from "../services/tournament/schedule.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
 // published standings. Reacts to service events (services/tournament/events.js), so
@@ -59,12 +60,18 @@ export async function postSignupMessage(client, t, channelId) {
 
 // ---------- rules / information embeds ----------
 
-function tournamentMessageEmbed(t, kind) {
+// The rules / information message. The information message also carries the schedule.
+async function tournamentMessagePayload(t, kind) {
     const { label, emoji } = MESSAGE_KINDS[kind];
-    return new EmbedBuilder()
+    const embeds = [new EmbedBuilder()
         .setColor(COLOUR)
         .setTitle(`${emoji} ${label} · ${t.name}`.slice(0, 256))
-        .setDescription(messageText(t, kind));
+        .setDescription(messageText(t, kind))];
+    if (kind === "info") {
+        const text = scheduleText(t, await getSchedule(t));
+        if (text) embeds.push(new EmbedBuilder().setColor(COLOUR).setTitle(`📅 Schedule · ${t.name}`.slice(0, 256)).setDescription(text));
+    }
+    return { embeds };
 }
 
 // Posts the rules or information embed to channelId, editing the existing message
@@ -74,7 +81,7 @@ export async function postTournamentMessage(client, t, kind, channelId) {
     if (!channel?.isTextBased() || channel.guildId !== t.guild_id) throw new PostError("That channel isn't in this server.");
     if (!canPost(channel)) throw new PostError(`I can't post in #${channel.name} (need View Channel, Send Messages, Embed Links).`);
 
-    const payload = { embeds: [tournamentMessageEmbed(t, kind)] };
+    const payload = await tournamentMessagePayload(t, kind);
     const oldChannelId = t[`${kind}_channel_id`];
     const oldMessageId = t[`${kind}_message_id`];
     if (oldChannelId === channel.id && oldMessageId) {
@@ -102,7 +109,7 @@ export async function refreshTournamentMessage(client, t, kind) {
         await setChannels(t.id, { [`${kind}_message_id`]: null });
         return false;
     }
-    await message.edit({ embeds: [tournamentMessageEmbed(t, kind)] });
+    await message.edit(await tournamentMessagePayload(t, kind));
     return true;
 }
 
@@ -270,6 +277,13 @@ export function attachTournamentDiscord(client) {
 
     tournamentEvents.on("registration", ({ tournament, action }) => {
         announceRegistration(client, tournament, action).catch(error => console.error("[tournament] Registration announcement failed:", error.message));
+    });
+
+    tournamentEvents.on("schedule", ({ tournament }) => {
+        debounce(`schedule:${tournament.id}`, async () => {
+            const fresh = await getTournament(tournament.id, tournament.guild_id);
+            if (fresh) await refreshTournamentMessage(client, fresh, "info");
+        });
     });
 
     tournamentEvents.on("captainRole", ({ tournament }) => {

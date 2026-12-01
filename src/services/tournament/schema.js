@@ -157,6 +157,39 @@ const TABLES = [
         INDEX idx_sheet_templates_guild (guild_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // The tournament schedule (see schedule.js): sections, match days, staff slots.
+    `CREATE TABLE IF NOT EXISTS tournament_schedule_sections (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        position INT NOT NULL DEFAULT 0,
+        name VARCHAR(60) NOT NULL,
+        info_lines TEXT,
+        live TINYINT NOT NULL DEFAULT 0,
+        INDEX idx_schedule_sections_tournament (tournament_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS tournament_schedule_days (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        section_id INT NOT NULL,
+        position INT NOT NULL DEFAULT 0,
+        starts_at BIGINT DEFAULT NULL,
+        label VARCHAR(100) DEFAULT NULL,
+        INDEX idx_schedule_days_tournament (tournament_id),
+        INDEX idx_schedule_days_section (section_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS tournament_schedule_slots (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        day_id INT NOT NULL,
+        role VARCHAR(20) NOT NULL,
+        user_id VARCHAR(30) DEFAULT NULL,
+        claimed_at BIGINT DEFAULT NULL,
+        INDEX idx_schedule_slots_tournament (tournament_id),
+        INDEX idx_schedule_slots_day (day_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // Server-wide tournament settings.
     `CREATE TABLE IF NOT EXISTS tournament_guild_settings (
         guild_id VARCHAR(30) PRIMARY KEY,
@@ -261,6 +294,10 @@ const COLUMNS = [
     // "results" (standings sheets) or "teamlist" (logo + name tiles, e.g. the finalists).
     ["tournament_sheet_templates", "kind", "VARCHAR(20) NOT NULL DEFAULT 'results'"],
     ["tournaments", "teamlist_template_id", "INT DEFAULT NULL"],
+    // Schedule: a note under it (e.g. "Games start at 20:00 CET every day") and whether
+    // the staff who claimed each day are listed on the public schedule.
+    ["tournaments", "schedule_note", "VARCHAR(200) DEFAULT NULL"],
+    ["tournaments", "schedule_show_staff", "TINYINT NOT NULL DEFAULT 0"],
     // Styled group spaces: results + room-id channels and "-----" divider channels.
     ["tournament_groups", "results_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournament_groups", "room_channel_id", "VARCHAR(30) DEFAULT NULL"],

@@ -29,19 +29,43 @@ export function presetRules(t) {
     ].join("\n");
 }
 
+// Based on the information embed used for the Zero Esport x 6PM Esports tour, adapted to
+// how this bot runs registration, check-in and the waitlist. Bracketed bits are for staff to fill in.
 export function presetInfo(t) {
     return [
-        "**Format**",
-        `• Battle royale, up to ${t.teams_per_group} teams per group`,
-        `• ${t.games_per_stage} games per stage`,
-        "• The best teams of each group go through to the next stage",
+        "__**REGISTRATION**__",
+        "> • *Register your team with the **Register team** button on the sign-up message*",
+        `> • *The first **${t.max_teams}** teams get a slot, everyone after that goes on the waitlist*`,
+        `> • *Teams need ${t.min_players}-${t.max_players} players and at least ${t.min_tagged_players} wearing the team tag*`,
         "",
-        "**Schedule**",
-        "• Registration: *add dates*",
-        "• Games: *add dates and times*",
+        "__**CHECK-IN AND WAITLIST**__",
+        "> • *Check-in opens in your group's announcements channel before your games* - **your slot will be removed if you don't check in in time!**",
+        "> • **Waitlisted** *teams move up into any free slots* **(VIP tickets go first)**",
         "",
-        "**Prizes**",
-        "• *add the prize pool*",
+        "__**QUALIFIED TO THE NEXT STAGE?**__",
+        "> • *Qualified teams are moved into the next stage automatically*",
+        "> • *Your new group, role and channels are given to your captain when the next stage is drawn*",
+        "",
+        "__**ROOM SETTINGS**__",
+        "> • Server: Europe",
+        "> • Mode: TPP Squad",
+        "> • 1.1x Zone speed and damage",
+        "> • 2x Loot",
+        "> • No sound visualisation",
+        "",
+        "__**PRIZEPOOL [total]**__",
+        "> 🥇 **[1st]**",
+        "> 🥈 **[2nd]**",
+        "> 🥉 **[3rd]**",
+        "> *MVP of the Grand final - [prize]*",
+        "> Prizepool will be paid out via PayPal to the winners within two weeks after the Grand final!",
+        "",
+        "__**VIP-SLOTS**__",
+        "> `[price] for Group stage`",
+        "> `[price] for Quarter finals`",
+        "> `[price] for Semi finals`",
+        "> `[price] for Finals`",
+        "> *Open a ticket if you're interested in buying a VIP slot for any of the stages!*",
     ].join("\n");
 }
 
