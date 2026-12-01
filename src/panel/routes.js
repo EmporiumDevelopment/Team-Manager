@@ -501,6 +501,15 @@ export function guildRouter(client) {
 
     // ---------- results sheets ----------
 
+    tournament.post("/announcements", action(async req => {
+        const channelId = String(req.body.channel_id ?? "");
+        const roleId = String(req.body.role_id ?? "");
+        if (channelId && !textChannels(req.guild).some(c => c.id === channelId)) throw new TournamentError("Pick a text channel in this server.");
+        if (roleId && roleId !== req.guild.id && !req.guild.roles.cache.has(roleId)) throw new TournamentError("That role doesn't exist.");
+        await setChannels(req.t.id, { announce_channel_id: channelId || null, announce_role_id: channelId ? (roleId || null) : null });
+        return { ok: channelId ? "Announcements channel saved." : "Scheduled registration won't be announced." };
+    }));
+
     tournament.post("/sheet-template", action(async req => {
         await setTournamentTemplate(req.t, Number(req.body.template_id) || null);
         return { ok: "Default results sheet saved." };

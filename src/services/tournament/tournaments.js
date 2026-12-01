@@ -250,7 +250,7 @@ export async function setMessageText(t, kind, text) {
 export async function setChannels(tournamentId, fields) {
     const allowed = [
         "signup_channel_id", "signup_message_id", "results_channel_id",
-        "rules_channel_id", "rules_message_id", "info_channel_id", "info_message_id",
+        "rules_channel_id", "rules_message_id", "info_channel_id", "info_message_id", "announce_channel_id", "announce_role_id",
     ];
     const keys = Object.keys(fields).filter(k => allowed.includes(k));
     if (!keys.length) return;

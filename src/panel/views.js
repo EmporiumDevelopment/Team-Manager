@@ -907,6 +907,15 @@ export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
   </section>
   ${captainRoleCard(ctx.guild, t, roles)}
   <section class="card">
+    <h2>Announcements</h2>
+    <p class="muted small">When registration opens or closes on its schedule, the bot announces it here (with a link to the sign-up message).</p>
+    <form method="post" action="${base(ctx.guild, t)}/announcements" class="stack">
+      ${channelSelect("channel_id", channels, t.announce_channel_id, { required: false, empty: "Don't announce" })}
+      <select name="role_id"><option value="">No ping</option><option value="${h(ctx.guild.id)}"${t.announce_role_id === ctx.guild.id ? " selected" : ""}>@everyone</option>${roles.map(r => `<option value="${h(r.id)}"${r.id === t.announce_role_id ? " selected" : ""}>@${h(r.name)}</option>`).join("")}</select>
+      <button>Save</button>
+    </form>
+  </section>
+  <section class="card">
     <h2>Results sheet</h2>
     <p class="muted small">The default sheet background for this tournament. Each stage can use its own (pick it on the stage page). Manage templates under <a href="${base(ctx.guild)}/sheets">Results sheets</a>.</p>
     <form method="post" action="${base(ctx.guild, t)}/sheet-template" class="stack">${templateSelect("template_id", templates, t.sheet_template_id, "No default")}<button>Save</button></form>

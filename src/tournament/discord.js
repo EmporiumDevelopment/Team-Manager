@@ -132,6 +132,43 @@ export async function deleteTournamentMessages(client, t) {
     }
 }
 
+// Announces that registration opened or closed on its schedule, in the tournament's
+// announcements channel (if one is set), pinging its announcement role (if set).
+export async function announceRegistration(client, t, action) {
+    if (!t.announce_channel_id) return false;
+    const channel = await client.channels.fetch(t.announce_channel_id).catch(() => null);
+    if (!channel?.isTextBased?.()) return false;
+    const counts = await teamCounts(t.id);
+    const signup = t.signup_channel_id && t.signup_message_id
+        ? `https://discord.com/channels/${t.guild_id}/${t.signup_channel_id}/${t.signup_message_id}` : null;
+    const closes = t.registration_closes_at ? `<t:${Math.floor(Number(t.registration_closes_at) / 1000)}:F>` : null;
+    const lines = action === "open"
+        ? [
+            `Registration for **${t.name}** is now **open**!`,
+            "",
+            `👥 **${t.max_teams}** slots${closes ? ` · closes ${closes}` : ""}`,
+            signup ? `📝 Register your team here: ${signup}` : "📝 Use the Register team button on the sign-up message.",
+        ]
+        : [
+            `Registration for **${t.name}** is now **closed**.`,
+            "",
+            `✅ **${counts.accepted}** teams accepted${counts.waitlisted ? ` · ⏳ ${counts.waitlisted} on the waitlist` : ""}${counts.pending ? ` · ${counts.pending} still being verified` : ""}`,
+            "Thanks to everyone who signed up. Groups and game times follow soon.",
+        ];
+    const embed = new EmbedBuilder()
+        .setColor(action === "open" ? 0x22C55E : COLOUR)
+        .setTitle(`${action === "open" ? "📢 Registration open" : "🔒 Registration closed"} · ${t.name}`.slice(0, 256))
+        .setDescription(lines.join("\n"))
+        .setTimestamp();
+    const role = t.announce_role_id;
+    await channel.send({
+        content: role ? (role === t.guild_id ? "@everyone" : `<@&${role}>`) : undefined,
+        allowedMentions: role ? (role === t.guild_id ? { parse: ["everyone"] } : { roles: [role] }) : { parse: [] },
+        embeds: [embed],
+    });
+    return true;
+}
+
 // ---------- captain DMs ----------
 
 const STATUS_DMS = {

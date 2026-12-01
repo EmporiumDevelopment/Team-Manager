@@ -250,6 +250,9 @@ const COLUMNS = [
     ["tournament_teams", "is_bot", "TINYINT NOT NULL DEFAULT 0"],
     // Test mode: share of bot teams that check in by themselves (0-100).
     ["tournaments", "bot_checkin_percent", "INT NOT NULL DEFAULT 80"],
+    // Where scheduled registration opening / closing is announced, and who is pinged.
+    ["tournaments", "announce_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "announce_role_id", "VARCHAR(30) DEFAULT NULL"],
     // Which results sheet background to use: per stage, else the tournament default.
     ["tournaments", "sheet_template_id", "INT DEFAULT NULL"],
     ["tournament_stages", "sheet_template_id", "INT DEFAULT NULL"],
