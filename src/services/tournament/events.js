@@ -11,6 +11,7 @@ import { EventEmitter } from "events";
 //   "captainRole" { tournament }                       captain role setting changed: move grants
 //   "registration" { tournament, action }             registration opened / closed: announce it
 //   "schedule" { tournament }                          the schedule changed: refresh the information message
+//   "vip"      { tournament }                          VIP prices / places / tickets changed: refresh the VIP embed
 //   "roster"   { tournament, team }                    a roster was edited directly (captain may have changed)
 //   "stageReady"    { tournament, stageId }            a stage's groups were drawn: build their Discord space
 //   "stageFinished" { tournament, stageId }            a stage ended: remove its group roles / channels

@@ -102,7 +102,8 @@ async function purgeTournamentRows(conn, tournamentId) {
     }
     if (stages.length) await q(conn, `DELETE FROM tournament_checkins WHERE stage_id IN (${placeholders(stages)})`, stages);
     for (const table of ["tournament_groups", "tournament_stages", "tournament_players", "tournament_roster_requests", "tournament_captain_grants", "tournament_teams",
-        "tournament_schedule_slots", "tournament_schedule_days", "tournament_schedule_sections", "tournament_captain_transfers"]) {
+        "tournament_schedule_slots", "tournament_schedule_days", "tournament_schedule_sections", "tournament_captain_transfers",
+        "tournament_vip_tickets", "tournament_vip_stages"]) {
         await q(conn, `DELETE FROM ${table} WHERE tournament_id = ?`, [tournamentId]);
     }
 }

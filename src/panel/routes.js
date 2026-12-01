@@ -36,6 +36,8 @@ import { imageSize, renderSheet, renderTeamList } from "../tournament/sheetRende
 import { buildSheet, buildTeamList, postSheets, postTeamList } from "../tournament/sheetPost.js";
 import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
 import * as Schedule from "../services/tournament/schedule.js";
+import { getVipStages, listTickets, setVipOptions, setVipStages } from "../services/tournament/vip.js";
+import { finishTicket, postVipMessage } from "../tournament/vipTickets.js";
 import { can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff } from "../services/panelAccess.js";
 import { getManagerRoleId } from "../services/botManager.js";
 import { allowed, hideForbidden, isMasterLevel } from "./permissionRules.js";
@@ -406,6 +408,41 @@ export function guildRouter(client) {
     tournament.get("/messages", (req, res) => {
         res.send(views.messagesPage({ ctx: req.ctx, t: req.t, channels: textChannels(req.guild) }));
     });
+
+    // ---------- VIP slots ----------
+
+    const vipBack = (req, res, next) => { req.backPath = "/vip"; next(); };
+    const categories = guild => [...guild.channels.cache.values()].filter(c => c.type === ChannelType.GuildCategory).sort((a, b) => a.position - b.position);
+
+    tournament.get("/vip", async (req, res) => {
+        const [stages, tickets] = await Promise.all([getVipStages(req.t), listTickets(req.t)]);
+        const names = await memberNames(req.guild, tickets.map(x => x.user_id));
+        res.send(views.vipPage({ ctx: req.ctx, t: req.t, stages, tickets, names, channels: textChannels(req.guild), categories: categories(req.guild), roles: assignableRoles(req.guild) }));
+    });
+    tournament.post("/vip/stages", vipBack, action(async req => {
+        const stages = await getVipStages(req.t);
+        await setVipStages(req.t, stages.map(s => ({ order: s.order, price: req.body[`price_${s.order}`], places: req.body[`places_${s.order}`] })));
+        return { ok: "VIP prices and places saved." };
+    }));
+    tournament.post("/vip/options", vipBack, action(async req => {
+        const categoryId = String(req.body.category_id ?? ""), roleId = String(req.body.role_id ?? "");
+        if (categoryId && !categories(req.guild).some(c => c.id === categoryId)) throw new TournamentError("Pick a category in this server.");
+        if (roleId && !req.guild.roles.cache.has(roleId)) throw new TournamentError("That role doesn't exist.");
+        await setVipOptions(req.t, { categoryId, roleId, note: req.body.note });
+        return { ok: "Ticket settings saved." };
+    }));
+    tournament.post("/vip/post", vipBack, action(async req => {
+        const channelId = String(req.body.channel_id ?? "");
+        if (!textChannels(req.guild).some(c => c.id === channelId)) throw new TournamentError("Pick a channel to post in.");
+        await postVipMessage(client, req.t, channelId);
+        log(req, `⭐ VIP slots message for **${req.t.name}** posted in <#${channelId}>`);
+        return { ok: "VIP slots message posted." };
+    }));
+    tournament.post("/vip/tickets/:id/close", vipBack, action(async req => {
+        await finishTicket(client, req.t, req.params.id, { delayMs: 0 });
+        log(req, `⭐ VIP ticket #${Number(req.params.id) || 0} for **${req.t.name}** closed`);
+        return { ok: "Ticket closed and its place freed." };
+    }));
 
     // ---------- schedule ----------
 

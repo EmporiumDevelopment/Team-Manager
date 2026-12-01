@@ -1,0 +1,177 @@
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, MessageFlags, PermissionFlagsBits } from "discord.js";
+import { getTournament } from "../services/tournament/tournaments.js";
+import { findTeamForUser } from "../services/tournament/teams.js";
+import { TournamentError } from "../services/tournament/db.js";
+import {
+    closeTicket, getTicket, getVipStages, markPaid, openTicket, openTicketFor, setTicketChannel, setVipMessage,
+} from "../services/tournament/vip.js";
+import { getManagerRoleId } from "../services/botManager.js";
+import { memberCan } from "../services/panelAccess.js";
+import { sendTournamentLog } from "./log.js";
+
+// VIP slot sales in Discord. A panel-posted embed lists each stage's price and shows
+// which stage is on sale and how many places are left; "Buy VIP slot" opens a private
+// ticket channel for the buyer and the staff, where staff press "Mark paid" (the team
+// gets its place) or "Close". The embed updates as places go.
+//
+// Custom IDs: "tvip:buy:<tournamentId>", "tvip:paid:<ticketId>", "tvip:close:<ticketId>".
+
+const PREFIX = "tvip";
+const COLOUR = 0xF5B700;
+
+export function isVipInteraction(customId) {
+    return customId.startsWith(`${PREFIX}:`);
+}
+
+export async function vipMessage(t) {
+    const stages = await getVipStages(t);
+    const sale = stages.find(s => s.onSale && s.places > 0);
+    const priced = stages.filter(s => s.price);
+    const lines = priced.length ? priced.map(s => `\`${s.price} for ${s.name}\``) : ["*Prices haven't been set yet.*"];
+    lines.push("");
+    if (sale) {
+        lines.push(sale.left > 0
+            ? `⭐ **Now selling: ${sale.name}** · ${sale.left} of ${sale.places} place${sale.places === 1 ? "" : "s"} left`
+            : `⭐ **${sale.name}: sold out.**`);
+        lines.push(sale.order === 1
+            ? "A VIP team skips the waitlist and is sure of a place."
+            : `A VIP team goes straight into ${sale.name}, without qualifying.`);
+    } else {
+        lines.push("No VIP slots are on sale right now.");
+    }
+    lines.push("", "Press **Buy VIP slot** to open a ticket with the staff. You need a registered team; payment details are in your ticket. First come, first served.");
+    const embed = new EmbedBuilder().setColor(COLOUR).setTitle(`⭐ VIP slots · ${t.name}`.slice(0, 256)).setDescription(lines.join("\n"));
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`${PREFIX}:buy:${t.id}`).setLabel(sale && sale.left > 0 ? "Buy VIP slot" : "Sold out").setEmoji("⭐")
+            .setStyle(ButtonStyle.Success).setDisabled(!sale || sale.left <= 0),
+    );
+    return { embeds: [embed], components: [row] };
+}
+
+export async function postVipMessage(client, t, channelId) {
+    const channel = await client.channels.fetch(channelId).catch(() => null);
+    if (!channel?.isTextBased?.() || channel.guildId !== t.guild_id) throw new TournamentError("That channel isn't in this server.");
+    if (t.vip_channel_id && t.vip_message_id) {
+        const old = await client.channels.fetch(t.vip_channel_id).catch(() => null);
+        await old?.messages?.delete(t.vip_message_id).catch(() => {});
+    }
+    const message = await channel.send(await vipMessage(t));
+    await setVipMessage(t, channel.id, message.id);
+    return message;
+}
+
+export async function refreshVipMessage(client, t) {
+    if (!t.vip_channel_id || !t.vip_message_id) return;
+    const channel = await client.channels.fetch(t.vip_channel_id).catch(() => null);
+    const message = await channel?.messages?.fetch(t.vip_message_id).catch(() => null);
+    if (!message) return setVipMessage(t, null, null);
+    await message.edit(await vipMessage(t));
+}
+
+// Opens a ticket and its private channel for `member`. Returns the channel.
+export async function startVipTicket(client, t, member) {
+    const existing = await openTicketFor(t, member.id);
+    if (existing) throw new TournamentError(`You already have an open VIP ticket${existing.channel_id ? `: <#${existing.channel_id}>` : "."}`);
+    const team = await findTeamForUser(t.id, member.id);
+    const { ticket, stage } = await openTicket(t, member.id, team);
+    const guild = member.guild;
+    const staffRole = t.vip_role_id || await getManagerRoleId(guild.id);
+    const view = PermissionFlagsBits.ViewChannel, send = PermissionFlagsBits.SendMessages;
+    const overwrites = [
+        { id: guild.id, deny: [view] },
+        { id: member.id, allow: [view, send, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.ReadMessageHistory] },
+    ];
+    const botId = client.user?.id ?? guild.members.me?.id;
+    if (botId) overwrites.push({ id: botId, allow: [view, send, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ReadMessageHistory] });
+    if (staffRole) overwrites.push({ id: staffRole, allow: [view, send, PermissionFlagsBits.ReadMessageHistory] });
+    let channel;
+    try {
+        channel = await guild.channels.create({
+            name: `vip-${member.user?.username ?? member.id}`.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 90) || `vip-${ticket.id}`,
+            type: ChannelType.GuildText,
+            parent: t.vip_category_id || undefined,
+            topic: `VIP slot for ${team.name} in ${t.name} (${stage.name}).`,
+            permissionOverwrites: overwrites,
+            reason: `VIP ticket for ${team.name}`,
+        });
+    } catch (error) {
+        await closeTicket(t, ticket.id);
+        console.error("[vip] Couldn't create a ticket channel:", error.message);
+        throw new TournamentError("I couldn't create your ticket channel. Please tell the staff.");
+    }
+    await setTicketChannel(ticket.id, channel.id);
+    const embed = new EmbedBuilder().setColor(COLOUR).setTitle(`⭐ VIP slot · ${stage.name}`).setDescription([
+        `**Team:** ${team.name} [${team.tag}]`,
+        `**Stage:** ${stage.name}${stage.price ? ` · **${stage.price}**` : ""}`,
+        "",
+        t.vip_note || "A staff member will tell you how to pay.",
+        "",
+        "Your place is held while this ticket is open. Staff press **Mark paid** once the payment arrives.",
+    ].join("\n"));
+    await channel.send({
+        content: `<@${member.id}>${staffRole ? ` <@&${staffRole}>` : ""}`,
+        allowedMentions: { users: [member.id], roles: staffRole ? [staffRole] : [] },
+        embeds: [embed],
+        components: [new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId(`${PREFIX}:paid:${ticket.id}`).setLabel("Mark paid").setStyle(ButtonStyle.Success),
+            new ButtonBuilder().setCustomId(`${PREFIX}:close:${ticket.id}`).setLabel("Close ticket").setStyle(ButtonStyle.Secondary),
+        )],
+    });
+    sendTournamentLog(client, t.guild_id, `⭐ <@${member.id}> opened a VIP ticket for **${team.name}** (${stage.name}, ${t.name}): <#${channel.id}>`);
+    return channel;
+}
+
+// Closes a ticket and deletes its channel (after a short pause so the message is seen).
+export async function finishTicket(client, t, ticketId, { delayMs = 5000 } = {}) {
+    const ticket = await closeTicket(t, ticketId);
+    if (ticket.channel_id) {
+        setTimeout(async () => {
+            const channel = await client.channels.fetch(ticket.channel_id).catch(() => null);
+            await channel?.delete("VIP ticket closed").catch(() => {});
+        }, delayMs).unref?.();
+    }
+    return ticket;
+}
+
+export async function handleVipInteraction(interaction) {
+    const [, action, idText] = interaction.customId.split(":");
+    const reply = content => interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    try {
+        if (action === "buy") {
+            const t = await getTournament(idText, interaction.guildId);
+            if (!t) return reply("This tournament no longer exists.");
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            try {
+                const channel = await startVipTicket(interaction.client, t, interaction.member);
+                return interaction.editReply(`✅ Your VIP ticket is open: <#${channel.id}>`);
+            } catch (error) {
+                if (!(error instanceof TournamentError)) throw error;
+                return interaction.editReply(`⚠️ ${error.message}`);
+            }
+        }
+        const ticket = await getTicket(idText);
+        const t = ticket ? await getTournament(ticket.tournament_id, ticket.guild_id) : null;
+        if (!t) return reply("This ticket no longer exists.");
+        const staff = await memberCan(interaction.member, "registrations");
+        if (action === "paid") {
+            if (!staff) return reply("Only staff who verify registrations can confirm a payment.");
+            const { team, stageName } = await markPaid(t, ticket.id);
+            await interaction.update({ components: [new ActionRowBuilder().addComponents(
+                new ButtonBuilder().setCustomId(`${PREFIX}:close:${ticket.id}`).setLabel("Close ticket").setStyle(ButtonStyle.Secondary),
+            )] });
+            await interaction.followUp(`✅ Payment confirmed by <@${interaction.user.id}>. **${team.name}** has a VIP place in **${stageName}**. You can close this ticket.`);
+            sendTournamentLog(interaction.client, t.guild_id, `⭐ VIP place in **${stageName}** for **${team.name}** (${t.name}) confirmed by <@${interaction.user.id}>.`);
+            return;
+        }
+        if (action === "close") {
+            if (!staff && interaction.user.id !== ticket.user_id) return reply("Only the buyer or the staff can close this ticket.");
+            await finishTicket(interaction.client, t, ticket.id);
+            sendTournamentLog(interaction.client, t.guild_id, `⭐ VIP ticket for <@${ticket.user_id}> (${t.name}) closed by <@${interaction.user.id}>${ticket.status === "open" ? " without payment" : ""}.`);
+            return interaction.reply("🔒 Closing this ticket in a few seconds…");
+        }
+        return reply("Unknown action.");
+    } catch (error) {
+        if (!(error instanceof TournamentError)) throw error;
+        return interaction.replied || interaction.deferred ? interaction.followUp({ content: `⚠️ ${error.message}`, flags: MessageFlags.Ephemeral }) : reply(`⚠️ ${error.message}`);
+    }
+}

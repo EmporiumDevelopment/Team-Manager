@@ -9,6 +9,7 @@ import { buildStageSpaces, deleteAllSpaces, deleteSpaces, deleteStageSpaces, syn
 import { groupLabel } from "../services/tournament/groupNames.js";
 import { isBotCaptain } from "../services/tournament/testMode.js";
 import { getSchedule, scheduleText } from "../services/tournament/schedule.js";
+import { refreshVipMessage } from "./vipTickets.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
 // published standings. Reacts to service events (services/tournament/events.js), so
@@ -134,6 +135,7 @@ export async function refreshSignupMessage(client, tournamentId, guildId) {
 // Deletes the sign-up message and posted standings (used when a tournament is deleted).
 export async function deleteTournamentMessages(client, t) {
     await deleteMessage(client, t.signup_channel_id, t.signup_message_id);
+    await deleteMessage(client, t.vip_channel_id, t.vip_message_id);
     for (const stage of await getStructure(t.id)) {
         for (const group of stage.groups) await deleteMessage(client, t.results_channel_id, group.results_message_id);
     }
@@ -278,6 +280,13 @@ export function attachTournamentDiscord(client) {
     tournamentEvents.on("registration", ({ tournament, action }) => {
         announceRegistration(client, tournament, action).catch(error => console.error("[tournament] Registration announcement failed:", error.message));
     });
+
+    // The VIP embed shows places left and the stage on sale: keep it current.
+    const refreshVip = ({ tournament }) => debounce(`vip:${tournament.id}`, async () => {
+        const fresh = await getTournament(tournament.id, tournament.guild_id);
+        if (fresh) await refreshVipMessage(client, fresh);
+    });
+    for (const event of ["vip", "changed", "stageReady"]) tournamentEvents.on(event, refreshVip);
 
     tournamentEvents.on("schedule", ({ tournament }) => {
         debounce(`schedule:${tournament.id}`, async () => {

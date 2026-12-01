@@ -65,7 +65,7 @@ export function presetInfo(t) {
         "> `[price] for Quarter finals`",
         "> `[price] for Semi finals`",
         "> `[price] for Finals`",
-        "> *Open a ticket if you're interested in buying a VIP slot for any of the stages!*",
+        "> *Press **Buy VIP slot** on the VIP message to open a ticket - first come, first served!*",
     ].join("\n");
 }
 

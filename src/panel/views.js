@@ -87,6 +87,7 @@ ${navLink(`${url}/teams`, "users-three", "Registrations", active === "teams", co
 ${navLink(`${url}/requests`, "pencil-simple-line", "Roster changes", active === "requests", count(nav.requests))}
 ${navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups")}
 ${navLink(`${url}/calendar`, "calendar-blank", "Schedule", active === "calendar")}
+${navLink(`${url}/vip`, "star", "VIP slots", active === "vip")}
 ${navLink(`${url}/messages`, "chat-circle-text", "Discord messages", active === "messages")}
 ${navLink(`${url}/settings`, "gear-six", "Settings", active === "settings")}
 ${t.test_mode ? navLink(`${url}/test`, "list-checks", "Test tools", active === "test") : ""}`;
@@ -358,6 +359,49 @@ export function sheetEditorPage({ user, guild, flash, template }) {
   <button class="primary">Save &amp; update preview</button>
 </form>`}</aside></div>`;
     return layout({ title: template.name, user, guild, flash, crumbs: [[guild.name, base(guild)], ["Results sheets", `${base(guild)}/sheets`], [template.name]], nav: guildNav(guild, "sheets"), body });
+}
+
+// ---------- tournament: VIP slots ----------
+
+export function vipPage({ ctx, t, stages, tickets, names, channels, categories, roles }) {
+    const url = `${base(ctx.guild, t)}/vip`;
+    const rows = stages.map(s => `<tr>
+  <td>${h(s.name)}${s.onSale ? ` ${badge("On sale", "registration")}` : ""}<div class="muted small">${s.order === 1 ? "skips the waitlist" : "direct entry"}</div></td>
+  <td><input name="price_${s.order}" value="${h(s.price)}" maxlength="40" placeholder="e.g. €7" class="short" aria-label="Price"></td>
+  <td><input type="number" name="places_${s.order}" value="${h(s.places)}" min="0" max="64" class="num" aria-label="Places"></td>
+  <td class="muted small">${s.sold} sold · ${s.open} in tickets · <b>${s.left} left</b></td>
+</tr>`).join("");
+    const STATUS = { open: "Open", paid: "Paid", closed: "Closed" };
+    const ticketRows = tickets.map(x => `<tr>
+  <td>${h(names.get(x.user_id) ?? "member who left")}</td><td>${h(x.team_name ?? "—")}</td>
+  <td>${h(stages.find(s => s.order === x.stage_order)?.name ?? `Stage ${x.stage_order}`)}</td>
+  <td>${badge(STATUS[x.status], x.status === "paid" ? "accepted" : x.status === "open" ? "pending" : "denied")}</td>
+  <td>${x.status === "open" ? `<form method="post" action="${url}/tickets/${x.id}/close" data-confirm="Close this ticket without payment? Its place is freed and the channel deleted."><button class="small">Close</button></form>` : ""}</td>
+</tr>`).join("");
+    const select = (name, items, selected, empty, prefix = "") => `<select name="${name}"><option value="">${h(empty)}</option>${items.map(i => `<option value="${h(i.id)}"${i.id === selected ? " selected" : ""}>${prefix}${h(i.name)}</option>`).join("")}</select>`;
+    const body = `<h1>VIP slots</h1>
+<p class="muted small">Players press <b>Buy VIP slot</b> on the VIP message to open a private ticket. Only the next stage to be drawn is on sale, and tickets stop opening once its places are taken (open tickets hold a place). Staff press <b>Mark paid</b> in the ticket: in the first stage the team skips the waitlist; in a later stage it goes straight into that stage when it's drawn.</p>
+<div class="split">
+<div class="grow">
+  <section class="card"><h2>Prices and places</h2>
+    <form method="post" action="${url}/stages" class="stack">
+      <div class="scroll"><table class="compact"><thead><tr><th>Stage</th><th>Price</th><th>VIP places</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="actions"><button>Save</button></div>
+    </form></section>
+  <section class="card"><h2>Tickets</h2>${tickets.length
+        ? `<div class="scroll"><table class="compact"><thead><tr><th>Buyer</th><th>Team</th><th>Stage</th><th>Status</th><th></th></tr></thead><tbody>${ticketRows}</tbody></table></div>`
+        : `<p class="muted small">No tickets yet.</p>`}</section>
+</div>
+<aside class="side">
+  <section class="card"><h2>VIP message</h2>${t.vip_message_id ? `<p class="muted small">Posted in <b>#${h(ctx.guild.channels.cache.get(t.vip_channel_id)?.name ?? "deleted channel")}</b>; it updates by itself.</p>` : `<p class="muted small">Not posted yet.</p>`}
+    <form method="post" action="${url}/post" class="stack">${channelSelect("channel_id", channels, t.vip_channel_id)}<button>${t.vip_message_id ? "Post again" : "Post"}</button></form></section>
+  <section class="card"><h2>Tickets</h2><form method="post" action="${url}/options" class="stack">
+    <label>Category for ticket channels${select("category_id", categories, t.vip_category_id, "No category")}</label>
+    <label>Staff role (sees tickets)${select("role_id", roles, t.vip_role_id, "Bot manager role", "@")}</label>
+    <label>Payment details shown in the ticket<textarea name="note" rows="4" maxlength="1000" placeholder="Pay via PayPal: https://paypal.me/...">${h(t.vip_note ?? "")}</textarea></label>
+    <button>Save</button></form></section>
+</aside></div>`;
+    return tournamentLayout({ ctx, t, active: "vip", title: "VIP slots", body });
 }
 
 // ---------- tournament: schedule ----------

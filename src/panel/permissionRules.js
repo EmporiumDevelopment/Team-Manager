@@ -28,6 +28,7 @@ const RULES = [
     [/^\/t\/\d+\/stages\/\d+\/(room|checkin)(\/|$)/, "matchday"],
     [/^\/t\/\d+\/groups\/\d+\/results$/, "results"],
     [/^\/t\/\d+\/test(\/|$)/, "tournaments"],
+    [/^\/t\/\d+\/vip(\/|$)/, "registrations"],
 ];
 
 export function permissionFor(path, body) {

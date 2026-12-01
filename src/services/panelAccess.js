@@ -108,6 +108,17 @@ export async function panelGuildsFor(client, userId) {
     return guilds;
 }
 
+// For Discord buttons: may this server member use a panel permission?
+export async function memberCan(member, permission) {
+    if (!member?.guild) return false;
+    if (isDeveloper(member.id)) return true;
+    const [settings] = await q(null, "SELECT role_id, master_id FROM bot_manager_settings WHERE guild_id = ?", [member.guild.id]);
+    if (settings?.master_id === member.id) return true;
+    const [staff] = await q(null, "SELECT permissions FROM panel_staff WHERE guild_id = ? AND user_id = ?", [member.guild.id, member.id]);
+    if (staff) return parsePerms(staff.permissions).includes(permission);
+    return Boolean(!settings?.master_id && settings?.role_id && member.roles?.cache?.has(settings.role_id));
+}
+
 export function can(access, permission) {
     return Boolean(access?.full || access?.permissions?.includes(permission));
 }

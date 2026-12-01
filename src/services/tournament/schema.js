@@ -183,6 +183,29 @@ const TABLES = [
         INDEX idx_captain_transfers_to (tournament_id, to_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // VIP slots per stage (see vip.js): price and number of places, and the tickets.
+    `CREATE TABLE IF NOT EXISTS tournament_vip_stages (
+        tournament_id INT NOT NULL,
+        stage_order INT NOT NULL,
+        price VARCHAR(40) NOT NULL DEFAULT '',
+        places INT NOT NULL DEFAULT 0,
+        PRIMARY KEY (tournament_id, stage_order)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS tournament_vip_tickets (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        guild_id VARCHAR(30) NOT NULL,
+        user_id VARCHAR(30) NOT NULL,
+        team_id INT NOT NULL,
+        stage_order INT NOT NULL,
+        channel_id VARCHAR(30) DEFAULT NULL,
+        status ENUM('open', 'paid', 'closed') NOT NULL DEFAULT 'open',
+        created_at BIGINT NOT NULL,
+        closed_at BIGINT DEFAULT NULL,
+        INDEX idx_vip_tickets_tournament (tournament_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // The tournament schedule (see schedule.js): sections, match days, staff slots.
     `CREATE TABLE IF NOT EXISTS tournament_schedule_sections (
         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -325,6 +348,13 @@ const COLUMNS = [
     ["tournaments", "schedule_note", "VARCHAR(200) DEFAULT NULL"],
     // The server's panel master (see panelAccess.js).
     ["bot_manager_settings", "master_id", "VARCHAR(30) DEFAULT NULL"],
+    // VIP: a paid place in a later stage (stage_order), and the sales embed / tickets setup.
+    ["tournament_teams", "vip_stage", "INT DEFAULT NULL"],
+    ["tournaments", "vip_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "vip_message_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "vip_category_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "vip_role_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "vip_note", "TEXT DEFAULT NULL"],
     ["tournaments", "schedule_show_staff", "TINYINT NOT NULL DEFAULT 0"],
     // Styled group spaces: results + room-id channels and "-----" divider channels.
     ["tournament_groups", "results_channel_id", "VARCHAR(30) DEFAULT NULL"],

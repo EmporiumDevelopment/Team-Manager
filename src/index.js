@@ -19,6 +19,7 @@ import { attachTournamentDiscord } from './tournament/discord.js';
 import { startTournamentScheduler } from './tournament/scheduler.js';
 import { attachCheckIn, isCheckInInteraction, handleCheckInInteraction } from './tournament/checkin.js';
 import { isCaptainTransferInteraction, handleCaptainTransferInteraction } from './tournament/captainTransfer.js';
+import { isVipInteraction, handleVipInteraction } from './tournament/vipTickets.js';
 import { startPanel } from './panel/server.js';
 import { revokeUserSessions } from './panel/auth.js';
 import { getManagerRoleId } from './services/botManager.js';
@@ -151,6 +152,16 @@ client.on(Events.InteractionCreate, async interaction => {
         } catch (error) {
             console.error("Error handling check-in:", error);
             return safeReply(interaction, "Something went wrong checking in. The error has been logged.");
+        }
+    }
+
+    // VIP slot sales: Buy VIP slot, and Mark paid / Close in the ticket channel
+    if (interaction.isButton() && isVipInteraction(interaction.customId)) {
+        try {
+            return await handleVipInteraction(interaction);
+        } catch (error) {
+            console.error("Error handling VIP ticket:", error);
+            return safeReply(interaction, "Something went wrong with the VIP ticket. The error has been logged.");
         }
     }
 

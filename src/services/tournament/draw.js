@@ -183,7 +183,12 @@ export async function advanceStage(tournament, stageId) {
         }
         const standings = stage.groups.map(g => computeStandings(g.teamIds, results.filter(r => r.group_id === g.id), scoringFor(tournament)));
         const qualifiers = selectQualifiers(standings, stage.advance_per_group, stage.wildcards);
-        await insertGroups(conn, tournament.id, next.id, splitIntoGroups(qualifiers, next.group_count));
+        // Teams that bought a VIP place in the next stage join the qualifiers, spread evenly over its lobbies.
+        const vips = (await q(conn, "SELECT id FROM tournament_teams WHERE tournament_id = ? AND vip_stage = ? AND status = 'accepted'",
+            [tournament.id, next.stage_order])).map(r => r.id).filter(id => !qualifiers.includes(id));
+        const groups = splitIntoGroups(qualifiers, next.group_count);
+        splitIntoGroups(vips, next.group_count).forEach((extra, i) => groups[i].push(...extra));
+        await insertGroups(conn, tournament.id, next.id, groups);
         await q(conn, "UPDATE tournament_stages SET status = 'active' WHERE id = ?", [next.id]);
     });
     const updated = { ...tournament, status: next ? tournament.status : "completed" };
