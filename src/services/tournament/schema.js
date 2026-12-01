@@ -253,6 +253,8 @@ const COLUMNS = [
     // Where scheduled registration opening / closing is announced, and who is pinged.
     ["tournaments", "announce_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "announce_role_id", "VARCHAR(30) DEFAULT NULL"],
+    // Games in the finals (0 = same as the other stages).
+    ["tournaments", "finals_games", "INT NOT NULL DEFAULT 0"],
     // Which results sheet background to use: per stage, else the tournament default.
     ["tournaments", "sheet_template_id", "INT DEFAULT NULL"],
     ["tournament_stages", "sheet_template_id", "INT DEFAULT NULL"],

@@ -368,3 +368,5 @@ details.team[open] { margin: .8rem 0; }
 fieldset.card { margin: 0 0 1rem; }
 fieldset.card legend { font-weight: 600; font-size: .95rem; padding: 0 .4rem; }
 input[type="color"] { height: 2.4rem; padding: .2rem; }
+
+.inline-form.tight { margin-top: 0; flex-wrap: nowrap; }

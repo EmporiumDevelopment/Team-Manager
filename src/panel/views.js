@@ -501,9 +501,13 @@ function spaceCard(ctx, t, stage) {
 </section>`;
 }
 
-function planTable(plan) {
+// gamesUrl: when given, stages that haven't finished get an editable games count.
+function planTable(plan, gamesUrl = null) {
+    const games = s => (gamesUrl && s.id && s.status !== "completed"
+        ? `<form method="post" action="${gamesUrl}/stages/${s.id}/games" class="inline-form tight"><input type="number" name="games" min="1" max="20" value="${h(s.games)}" class="num" aria-label="Games in ${h(s.name)}"><button class="small">Set</button></form>`
+        : h(s.games));
     return `<table><thead><tr><th>Stage</th><th>Groups</th><th>Qualify per group</th><th>Wildcards</th><th>Games</th></tr></thead><tbody>${plan.map(s => `<tr>
-  <td>${h(s.name)}</td><td>${h(s.groupCount ?? s.group_count)}</td><td>${h((s.advancePerGroup ?? s.advance_per_group) || "—")}</td><td>${h(s.wildcards || "—")}</td><td>${h(s.games)}</td>
+  <td>${h(s.name)}</td><td>${h(s.groupCount ?? s.group_count)}</td><td>${h((s.advancePerGroup ?? s.advance_per_group) || "—")}</td><td>${h(s.wildcards || "—")}</td><td>${games(s)}</td>
 </tr>`).join("")}</tbody></table>`;
 }
 
@@ -522,7 +526,8 @@ export function drawPage({ ctx, t, preview, stages, teamNames }) {
     const body = `<h1>Groups &amp; results</h1>
 <section class="card">
   <h2>${drawn ? "Draw" : "Plan"} for ${preview.teamCount} accepted teams</h2>
-  ${preview.plan.length ? planTable(drawn ? stages : preview.plan) : `<p class="muted">Not enough teams to plan stages.</p>`}
+  ${preview.plan.length ? planTable(drawn ? stages : preview.plan, drawn ? url : null) : `<p class="muted">Not enough teams to plan stages.</p>`}
+  ${drawn ? "" : `<p class="muted small">The finals play ${h(Number(t.finals_games) > 0 ? t.finals_games : t.games_per_stage)} games; change it with <b>Games in the finals</b> in <a href="${url}/settings">Settings</a>. After the draw each stage's games can be changed here until it finishes.</p>`}
   <p class="muted small">Up to ${h(t.teams_per_group)} teams per group. The top teams of each group go through; leftover slots go to the best of the rest (wildcards). ${drawn ? "You can redraw until the first result is entered." : ""}</p>
   ${t.status === "completed" ? "" : button}
 </section>

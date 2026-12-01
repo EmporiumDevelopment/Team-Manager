@@ -24,6 +24,7 @@ export const SETTINGS = {
     min_teams: { type: "int", min: 2, max: 512, label: "Min teams to draw groups" },
     teams_per_group: { type: "int", min: 2, max: 25, label: "Max teams per group" },
     games_per_stage: { type: "int", min: 1, max: 20, label: "Games per stage" },
+    finals_games: { type: "int", min: 0, max: 20, label: "Games in the finals (0 = same)" },
     vip_tickets: { type: "int", min: 0, max: 512, label: "VIP tickets" },
     min_players: { type: "int", min: 1, max: 10, label: "Min players", playerRule: true },
     max_players: { type: "int", min: 1, max: 10, label: "Max players", playerRule: true },
@@ -33,7 +34,7 @@ export const SETTINGS = {
     kill_points: { type: "int", min: 0, max: 10, label: "Points per kill", scoring: true },
 };
 
-const DEFAULTS = { max_teams: 64, min_teams: 16, teams_per_group: 16, games_per_stage: 4, vip_tickets: 0, min_players: 4, max_players: 6, min_tagged_players: 3 };
+const DEFAULTS = { max_teams: 64, min_teams: 16, teams_per_group: 16, games_per_stage: 4, finals_games: 0, vip_tickets: 0, min_players: 4, max_players: 6, min_tagged_players: 3 };
 
 export function parseSettings(input, { partial = false } = {}) {
     const out = {};

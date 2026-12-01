@@ -22,7 +22,10 @@ export async function previewDraw(t, conn = null) {
     else if (!["closed", "in_progress"].includes(t.status)) blocker = "Close registration before drawing groups.";
     else if (ids.length < needed) blocker = `Need at least ${needed} accepted teams (have ${ids.length}).`;
 
-    return { ids, teamCount: ids.length, plan: planStages(ids.length, t.teams_per_group, t.games_per_stage), blocker, isRedraw: t.status === "in_progress" };
+    // The finals can be longer (e.g. 6 games instead of 4).
+    const plan = planStages(ids.length, t.teams_per_group, t.games_per_stage)
+        .map(s => (s.name === "Finals" && Number(t.finals_games) > 0 ? { ...s, games: Number(t.finals_games) } : s));
+    return { ids, teamCount: ids.length, plan, blocker, isRedraw: t.status === "in_progress" };
 }
 
 async function insertGroups(conn, tournamentId, stageId, teamGroups) {
