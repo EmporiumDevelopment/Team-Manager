@@ -38,6 +38,7 @@ import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
 import * as Schedule from "../services/tournament/schedule.js";
 import { getVipStages, listTickets, setVipOptions, setVipStages } from "../services/tournament/vip.js";
 import { finishTicket, postVipMessage } from "../tournament/vipTickets.js";
+import { createTournamentChannels, describeChannels } from "../tournament/tournamentChannels.js";
 import { can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff } from "../services/panelAccess.js";
 import { getManagerRoleId } from "../services/botManager.js";
 import { allowed, hideForbidden, isMasterLevel } from "./permissionRules.js";
@@ -204,7 +205,13 @@ export function guildRouter(client) {
     router.post("/tournaments", action(async req => {
         const t = await createTournament(req.guild.id, req.body, req.user.id);
         log(req, `🏆 Tournament **${t.name}** created`);
-        return { redirect: `${req.baseUrl}/t/${t.id}`, ok: "Tournament created. Post the sign-up message, then open registration." };
+        let channels = "";
+        if (req.body.channels === "1") {
+            const result = await createTournamentChannels(client, t).catch(error => ({ created: 0, problem: error.message }));
+            channels = ` ${describeChannels(result)}`;
+            if (result.created) log(req, `📁 Channels for **${t.name}** created`);
+        }
+        return { redirect: `${req.baseUrl}/t/${t.id}`, ok: `Tournament created.${channels} Post the sign-up message, then open registration.` };
     }));
 
     router.get("/bans", async (req, res) => {
@@ -621,6 +628,12 @@ export function guildRouter(client) {
         return { ok: `Tournament is now: ${updated.status.replace("_", " ")}.` };
     }));
 
+    tournament.post("/channels", (req, res, next) => { req.backPath = "/settings"; next(); }, action(async req => {
+        const result = await createTournamentChannels(client, req.t);
+        if (result.problem) throw new TournamentError(describeChannels(result));
+        if (result.created) log(req, `📁 Channels for **${req.t.name}** created`);
+        return { ok: describeChannels(result) };
+    }));
     tournament.post("/settings", action(async req => {
         const updated = await updateSettings(req.t, req.body);
         // More slots may let waitlisted teams in.

@@ -10,6 +10,7 @@ import { groupLabel } from "../services/tournament/groupNames.js";
 import { isBotCaptain } from "../services/tournament/testMode.js";
 import { getSchedule, scheduleText } from "../services/tournament/schedule.js";
 import { refreshVipMessage } from "./vipTickets.js";
+import { messageCaptain, syncCaptainChat } from "./tournamentChannels.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
 // published standings. Reacts to service events (services/tournament/events.js), so
@@ -204,10 +205,10 @@ const STATUS_DMS = {
     withdrawn: (team, t) => `Your team **${team.name}** has been withdrawn from **${t.name}**.`,
 };
 
-export async function dmCaptain(client, team, text) {
-    if (team.is_bot || isBotCaptain(team.captain_discord_id)) return; // test-mode bot team
-    const user = await client.users.fetch(team.captain_discord_id).catch(() => null);
-    await user?.send(text).catch(() => {}); // DMs closed: nothing we can do
+// DMs the captain, or pings them in captain-chat when their DMs are closed.
+export async function dmCaptain(client, t, team, text) {
+    if (team.is_bot || isBotCaptain(team.captain_discord_id)) return null; // test-mode bot team
+    return messageCaptain(client, t, team.captain_discord_id, text);
 }
 
 // ---------- published standings ----------
@@ -316,6 +317,7 @@ export function attachTournamentDiscord(client) {
 
     tournamentEvents.on("captainRole", ({ tournament }) => {
         queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
+        syncCaptainChat(client, tournament).catch(error => console.error("[tournament] Captain chat update failed:", error.message));
     });
 
     tournamentEvents.on("results", ({ tournament, stageId }) => {
@@ -329,7 +331,7 @@ export function attachTournamentDiscord(client) {
         queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
         const text = STATUS_DMS[status]?.(team, tournament);
         if (!text) return;
-        dmCaptain(client, team, reason ? `${text}\n> ${reason}` : text).catch(() => {});
+        dmCaptain(client, tournament, team, reason ? `${text}\n> ${reason}` : text).catch(() => {});
     });
 
     // Group spaces: built when a stage's groups are drawn, removed when it ends.
@@ -354,7 +356,7 @@ export function attachTournamentDiscord(client) {
             queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
             queueRoles(tournament.id, () => syncActiveStageRoles(client, tournament.id, tournament.guild_id));
         }
-        dmCaptain(client, team, approved
+        dmCaptain(client, tournament, team, approved
             ? `✅ Your roster change for **${team.name}** in **${tournament.name}** was approved.`
             : `❌ Your roster change for **${team.name}** in **${tournament.name}** was denied. Your previous roster still stands.`,
         ).catch(() => {});

@@ -3,6 +3,7 @@ import { getTransfer, respondToTransfer, TRANSFER_TTL_MS } from "../services/tou
 import { getTournament } from "../services/tournament/tournaments.js";
 import { TournamentError } from "../services/tournament/db.js";
 import { sendTournamentLog } from "./log.js";
+import { messageCaptain } from "./tournamentChannels.js";
 
 // The Accept / Decline side of a captain transfer. The invited member gets the request
 // by DM; if their DMs are closed they see it under "My team" on the sign-up message
@@ -33,17 +34,10 @@ export function transferRequestPayload(t, transfer, teamName, serverName) {
     return { embeds: [embed], components: [row] };
 }
 
-// DMs the request; false when the member's DMs are closed.
+// Sends the request by DM, or in captain-chat when their DMs are closed: "dm", "chat" or null.
 export async function sendTransferRequest(client, t, transfer, teamName) {
-    const user = await client.users.fetch(transfer.to_id).catch(() => null);
     const serverName = client.guilds.cache.get(t.guild_id)?.name;
-    const sent = await user?.send(transferRequestPayload(t, transfer, teamName, serverName)).catch(() => null);
-    return Boolean(sent);
-}
-
-async function dm(client, userId, text) {
-    const user = await client.users.fetch(userId).catch(() => null);
-    await user?.send(text).catch(() => {});
+    return messageCaptain(client, t, transfer.to_id, transferRequestPayload(t, transfer, teamName, serverName));
 }
 
 export async function handleCaptainTransferInteraction(interaction) {
@@ -59,11 +53,11 @@ export async function handleCaptainTransferInteraction(interaction) {
         const { team } = await respondToTransfer(t, transfer.id, interaction.user.id, accept);
         const client = interaction.client;
         if (accept) {
-            await dm(client, transfer.from_id, `👑 <@${interaction.user.id}> accepted: they're now captain of **${team.name}** in **${t.name}**.`);
+            await messageCaptain(client, t, transfer.from_id, `👑 <@${interaction.user.id}> accepted: they're now captain of **${team.name}** in **${t.name}**.`);
             sendTournamentLog(client, t.guild_id, `👑 Captain of **${team.name}** (${t.name}) handed from <@${transfer.from_id}> to <@${interaction.user.id}>.`);
             return reply(`✅ You're now captain of **${team.name}** in **${t.name}**. Use **My team** on the sign-up message to manage it.`);
         }
-        await dm(client, transfer.from_id, `<@${interaction.user.id}> declined to become captain of **${team.name}** in **${t.name}**. You're still the captain.`);
+        await messageCaptain(client, t, transfer.from_id, `<@${interaction.user.id}> declined to become captain of **${team.name}** in **${t.name}**. You're still the captain.`);
         return reply(`You declined. **${team.name}** keeps its current captain.`);
     } catch (error) {
         if (!(error instanceof TournamentError)) throw error;

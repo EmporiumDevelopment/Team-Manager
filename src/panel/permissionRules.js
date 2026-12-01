@@ -22,7 +22,7 @@ const RULES = [
     [/^\/t\/\d+\/(messages\/[a-z]+|signup|announcements)$/, "messages"],
     [/^\/t\/\d+\/delete$/, "delete"],
     [/^\/t\/\d+\/status$/, body => (body?.action === "cancel" ? "delete" : "tournaments")],
-    [/^\/t\/\d+\/(settings|schedule|captain-role|results-channel|sheet-template|teamlist-template|stages\/\d+\/sheet-template)$/, "tournaments"],
+    [/^\/t\/\d+\/(settings|channels|schedule|captain-role|results-channel|sheet-template|teamlist-template|stages\/\d+\/sheet-template)$/, "tournaments"],
     [/^\/t\/\d+\/(draw|stages\/\d+\/(advance|games|spaces))$/, "stages"],
     [/^\/t\/\d+\/(stages\/\d+\/(visibility|teamlist\/post)|groups\/\d+\/sheets\/post)$/, "publish"],
     [/^\/t\/\d+\/stages\/\d+\/(room|checkin)(\/|$)/, "matchday"],

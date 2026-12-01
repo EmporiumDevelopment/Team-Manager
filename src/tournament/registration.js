@@ -14,6 +14,7 @@ import { sendTournamentLog } from "./log.js";
 import { SIGNUP_PREFIX } from "./discord.js";
 import { cancelTransfer, pendingForTeam, pendingForUser, requestTransfer } from "../services/tournament/captainTransfer.js";
 import { sendTransferRequest, transferRequestPayload } from "./captainTransfer.js";
+import { takeNotices } from "../services/tournament/notices.js";
 
 // Captain-facing sign-up wizard, opened from the tournament's sign-up message.
 //
@@ -263,14 +264,21 @@ async function handleComponent(interaction, t, action) {
     }
 
     if (action === "myteam") {
+        // Messages that couldn't be DMed to them (closed DMs) are shown here, once.
+        const notices = await takeNotices(t.id, interaction.user.id);
+        const missed = notices.length
+            ? `📬 **While your DMs were closed:**\n${notices.map(n => `<t:${Math.floor(Number(n.created_at) / 1000)}:R> ${n.text}`).join("\n")}\n\n`
+            : "";
+        const withMissed = payload => (missed ? { ...payload, content: `${missed}${payload.content ?? ""}`.slice(0, 2000) } : payload);
         const team = await findTeamForUser(t.id, interaction.user.id);
         if (!team) {
             // Someone asked them to take over their team: answer here if the DM didn't arrive.
             const [incoming] = await pendingForUser(t.id, interaction.user.id);
-            if (incoming) return show(interaction, { content: "", ...transferRequestPayload(t, incoming, incoming.team_name, null) });
+            if (incoming) return show(interaction, withMissed({ content: "", ...transferRequestPayload(t, incoming, incoming.team_name, null) }));
+            if (missed) return show(interaction, { content: missed.trim() });
             throw new TournamentError("You don't have a team in this tournament.");
         }
-        return show(interaction, teamView(t, team, { pending: await pendingForTeam(team.id), viewerId: interaction.user.id }));
+        return show(interaction, withMissed(teamView(t, team, { pending: await pendingForTeam(team.id), viewerId: interaction.user.id })));
     }
 
     if (action === "transfer" || action === "transferto" || action === "transfercancel") {
@@ -295,9 +303,11 @@ async function handleComponent(interaction, t, action) {
         const transfer = await requestTransfer(t, team, interaction.user.id, user.id);
         const delivered = await sendTransferRequest(interaction.client, t, transfer, team.name);
         sendTournamentLog(interaction.client, t.guild_id, `👑 <@${interaction.user.id}> asked <@${user.id}> to take over **${team.name}** (${t.name}).`);
-        return show(interaction, done(delivered
+        return show(interaction, done(delivered === "dm"
             ? `📨 Sent <@${user.id}> a request to take over **${team.name}**. You stay captain until they accept (within 24 hours).`
-            : `📨 Request created, but <@${user.id}> has DMs closed. They can accept it with **My team** on the sign-up message within 24 hours. You stay captain until then.`));
+            : delivered === "chat"
+                ? `📨 <@${user.id}> has DMs closed, so the request was posted for them in the captain chat. They have 24 hours to accept; you stay captain until then.`
+                : `📨 Request created, but <@${user.id}> has DMs closed. They can accept it with **My team** on the sign-up message within 24 hours. You stay captain until then.`));
     }
 
     if (action === "edit") {

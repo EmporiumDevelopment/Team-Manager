@@ -2,6 +2,7 @@ import { AttachmentBuilder, ChannelType, EmbedBuilder, MessageFlags, SlashComman
 import path from 'path';
 import { fileURLToPath } from "url";
 import { isBotManager } from "../services/botManager.js";
+import { createTournamentChannels, describeChannels } from "../tournament/tournamentChannels.js";
 import {
     createTournament, listTournaments, requireTournament, setStatus, setTournamentLogChannel, STATUS_LABELS,
 } from "../services/tournament/tournaments.js";
@@ -121,10 +122,11 @@ export default {
                 vip_tickets: interaction.options.getInteger("vip_tickets") ?? undefined,
             }, interaction.user.id);
             sendTournamentLog(interaction.client, t.guild_id, `🏆 Tournament **${t.name}** created by <@${interaction.user.id}>.`);
+            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+            const channels = describeChannels(await createTournamentChannels(interaction.client, t).catch(error => ({ created: 0, problem: error.message })));
             const panel = process.env.PANEL_URL ? `\nManage it on the panel: ${process.env.PANEL_URL}/g/${t.guild_id}/t/${t.id}` : "";
-            return interaction.reply({
-                content: `✅ Created **${t.name}** (draft). Next: \`/tournament post\` to put up the sign-up message, then \`/tournament open\` to start registration.${panel}`,
-                flags: MessageFlags.Ephemeral,
+            return interaction.editReply({
+                content: `✅ Created **${t.name}** (draft). ${channels} Next: \`/tournament post\` to put up the sign-up message, then \`/tournament open\` to start registration.${panel}`,
             });
         },
 

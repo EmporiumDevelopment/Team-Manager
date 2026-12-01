@@ -156,6 +156,7 @@ export function guildHomePage({ user, guild, flash, tournaments }) {
     <label>Max teams<input name="max_teams" type="number" min="2" max="512" value="64"></label>
     <label>Min teams to draw groups<input name="min_teams" type="number" min="2" max="512" value="16"></label>
     <label>VIP tickets<input name="vip_tickets" type="number" min="0" max="512" value="0"></label>
+    <label class="check"><input type="checkbox" name="channels" value="1" checked> Create a Discord category with its channels</label>
     <label class="check"><input type="checkbox" name="test_mode" value="1"> Test mode (fill with bot teams to rehearse)</label>
     <button class="primary">Create</button>
   </form>
@@ -1138,18 +1139,43 @@ export function messagesPage({ ctx, t, channels }) {
 
 // ---------- tournament: settings ----------
 
-function settingsForm(guild, t) {
+// The settings in three cards (tournament, teams, scoring), each its own form: the
+// settings route takes any subset.
+const SETTING_GROUPS = [
+    { title: "Tournament", keys: key => !SETTINGS[key].playerRule && !SETTINGS[key].scoring,
+      note: "Games per stage is the default for new stages; each stage's game count can also be changed on its results page. Changing the teams or groups re-plans the schedule. Locks when groups are drawn." },
+    { title: "Teams", keys: key => SETTINGS[key].playerRule, note: "Roster rules for every team. Locks when registration closes." },
+    { title: "Scoring", keys: key => SETTINGS[key].scoring, note: "Editable until the tournament ends; standings recalculate." },
+];
+
+function settingsCards(guild, t) {
     const locked = ["in_progress", "completed", "cancelled"].includes(t.status);
     const playerLocked = !["draft", "registration"].includes(t.status);
-    const fields = Object.entries(SETTINGS).map(([key, spec]) => {
-        const over = ["completed", "cancelled"].includes(t.status);
+    const over = ["completed", "cancelled"].includes(t.status);
+    const field = ([key, spec]) => {
         const disabled = key !== "name" && (spec.scoring ? over : (locked || (spec.playerRule && playerLocked)));
         const attrs = spec.type === "int" ? `type="number" min="${spec.min}" max="${spec.max}"`
             : spec.type === "points" ? `maxlength="120" placeholder="10,6,5,4,3,2,1,1"` : `maxlength="${spec.max}"`;
         return `<label>${h(spec.label)}<input name="${key}" ${attrs} value="${h(t[key])}"${disabled ? " disabled" : ""}></label>`;
-    }).join("");
-    return `<form method="post" action="${base(guild, t)}/settings" class="grid-form">${fields}<div><button class="primary">Save settings</button></div></form>
-<p class="muted small">Games per stage is the default for new stages; each stage's game count can also be changed on its results page. Player rules lock when registration closes, scoring stays editable until the tournament ends (standings recalculate), and everything else locks when groups are drawn.</p>`;
+    };
+    // Placement points: one box per place a team can finish in a lobby.
+    const scoring = scoringFor(t);
+    const places = Math.min(25, Math.max(Number(t.teams_per_group) || 16, ...Object.keys(scoring.placement).map(Number)));
+    const ordinal = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+    const pointsTable = `<div class="points-grid">${Array.from({ length: places }, (_, i) => {
+        const points = scoring.placement[i + 1];
+        return `<label>${ordinal(i + 1)}<input type="number" name="place_${i + 1}" min="0" max="100" value="${points ? h(points) : ""}" placeholder="0"${over ? " disabled" : ""}></label>`;
+    }).join("")}</div>`;
+    const scoringCard = `<section class="card"><h2>Scoring</h2>
+  <form method="post" action="${base(guild, t)}/settings" class="stack">
+    <p class="muted small">Points for each finishing place in a game. Leave a place empty for 0 points.</p>
+    ${pointsTable}
+    <label class="short-field">${h(SETTINGS.kill_points.label)}<input type="number" name="kill_points" min="${SETTINGS.kill_points.min}" max="${SETTINGS.kill_points.max}" value="${h(t.kill_points)}"${over ? " disabled" : ""}></label>
+    <div><button class="primary">Save</button></div></form>
+  <p class="muted small">Editable until the tournament ends; standings recalculate.</p></section>`;
+    return SETTING_GROUPS.filter(group => group.title !== "Scoring").map(group => `<section class="card"><h2>${group.title}</h2>
+  <form method="post" action="${base(guild, t)}/settings" class="grid-form${group.title === "Tournament" ? "" : " pair"}">${Object.entries(SETTINGS).filter(([key]) => group.keys(key)).map(field).join("")}<div><button class="primary">Save</button></div></form>
+  <p class="muted small">${h(group.note)}</p></section>`).join("\n") + scoringCard;
 }
 
 function captainRoleCard(guild, t, roles) {
@@ -1188,8 +1214,15 @@ function templateSelect(name, templates, selected, empty) {
 export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
     const body = `<h1>Settings</h1>
 <div class="split">
-<section class="card grow"><h2>Tournament</h2>${settingsForm(ctx.guild, t)}</section>
+<div class="grow">${settingsCards(ctx.guild, t)}</div>
 <aside class="side">
+  <section class="card">
+    <h2>Discord channels</h2>
+    <p class="muted small">${t.discord_category_id && ctx.guild.channels.cache.has(t.discord_category_id)
+        ? `The tournament's channels are in the <b>${h(ctx.guild.channels.cache.get(t.discord_category_id).name)}</b> category. Creating again only adds channels that are missing.`
+        : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs."}</p>
+    <form method="post" action="${base(ctx.guild, t)}/channels"><button>Create channels</button></form>
+  </section>
   ${scheduleCard(ctx.guild, t)}
   <section class="card">
     <h2>Results channel</h2>

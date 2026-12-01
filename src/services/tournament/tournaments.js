@@ -37,7 +37,25 @@ export const SETTINGS = {
 
 const DEFAULTS = { max_teams: 64, min_teams: 16, teams_per_group: 16, games_per_stage: 4, finals_games: 0, vip_tickets: 0, min_players: 4, max_players: 6, min_tagged_players: 3 };
 
+// The panel sends placement points as one box per place (place_1, place_2, ...); an
+// empty box is 0 points. Turns them into the stored "10,6,5,..." list.
+export function placementFromBoxes(input) {
+    const places = Object.keys(input ?? {}).map(k => k.match(/^place_(\d+)$/)?.[1]).filter(Boolean).map(Number);
+    if (!places.length) return undefined;
+    const values = Array.from({ length: Math.min(25, Math.max(...places)) }, (_, i) => {
+        const raw = String(input[`place_${i + 1}`] ?? "").trim();
+        if (raw === "") return 0;
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 0 || n > 100) throw new TournamentError(`Points for place ${i + 1} must be a whole number from 0 to 100.`);
+        return n;
+    });
+    while (values.length > 1 && values.at(-1) === 0) values.pop();
+    return values.join(",");
+}
+
 export function parseSettings(input, { partial = false } = {}) {
+    const boxes = placementFromBoxes(input);
+    if (boxes !== undefined) input = { ...input, placement_points: boxes };
     const out = {};
     for (const [key, spec] of Object.entries(SETTINGS)) {
         const raw = input[key];
@@ -261,7 +279,7 @@ export async function setChannels(tournamentId, fields) {
     const allowed = [
         "signup_channel_id", "signup_message_id", "results_channel_id",
         "rules_channel_id", "rules_message_id", "info_channel_id", "info_message_id", "announce_channel_id", "announce_role_id",
-        "schedule_channel_id", "schedule_message_id",
+        "schedule_channel_id", "schedule_message_id", "vip_channel_id", "captain_chat_channel_id", "discord_category_id",
     ];
     const keys = Object.keys(fields).filter(k => allowed.includes(k));
     if (!keys.length) return;
