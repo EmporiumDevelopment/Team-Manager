@@ -908,7 +908,7 @@ export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
   ${captainRoleCard(ctx.guild, t, roles)}
   <section class="card">
     <h2>Announcements</h2>
-    <p class="muted small">When registration opens or closes on its schedule, the bot announces it here (with a link to the sign-up message).</p>
+    <p class="muted small">Whenever registration opens or closes (on its schedule, from the Overview buttons or with /tournament), the bot announces it here with a link to the sign-up message.</p>
     <form method="post" action="${base(ctx.guild, t)}/announcements" class="stack">
       ${channelSelect("channel_id", channels, t.announce_channel_id, { required: false, empty: "Don't announce" })}
       <select name="role_id"><option value="">No ping</option><option value="${h(ctx.guild.id)}"${t.announce_role_id === ctx.guild.id ? " selected" : ""}>@everyone</option>${roles.map(r => `<option value="${h(r.id)}"${r.id === t.announce_role_id ? " selected" : ""}>@${h(r.name)}</option>`).join("")}</select>

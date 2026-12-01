@@ -9,6 +9,7 @@ import { EventEmitter } from "events";
 //   "changed"  { tournament }                          counts/status changed: refresh sign-up message
 //   "results"  { tournament, stageId }                 results or visibility changed
 //   "captainRole" { tournament }                       captain role setting changed: move grants
+//   "registration" { tournament, action }             registration opened / closed: announce it
 //   "roster"   { tournament, team }                    a roster was edited directly (captain may have changed)
 //   "stageReady"    { tournament, stageId }            a stage's groups were drawn: build their Discord space
 //   "stageFinished" { tournament, stageId }            a stage ended: remove its group roles / channels

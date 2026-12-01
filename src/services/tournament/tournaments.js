@@ -173,6 +173,8 @@ export async function setStatus(t, action) {
     if (action === "open") updated.registration_opens_at = null;
     if (action === "close") updated.registration_closes_at = null;
     emit("changed", { tournament: updated });
+    // Opening / closing (by hand, by command or on schedule) is announced once.
+    if (action === "open" || action === "close") emit("registration", { tournament: updated, action });
     return updated;
 }
 

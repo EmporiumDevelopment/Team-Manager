@@ -268,6 +268,10 @@ export function attachTournamentDiscord(client) {
         }
     });
 
+    tournamentEvents.on("registration", ({ tournament, action }) => {
+        announceRegistration(client, tournament, action).catch(error => console.error("[tournament] Registration announcement failed:", error.message));
+    });
+
     tournamentEvents.on("captainRole", ({ tournament }) => {
         queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
     });
