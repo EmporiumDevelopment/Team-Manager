@@ -7,7 +7,7 @@ import { formatTime, toInput, zoneLabel } from "./time.js";
 import { ignHasTag } from "../services/tournament/rules.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT } from "../services/tournament/presets.js";
 import { icon } from "./icons.js";
-import { ROLES as SCHEDULE_ROLES, formatDay } from "../services/tournament/schedule.js";
+import { ROLES as SCHEDULE_ROLES, dayTitle, formatClock, formatDay, gameTimes } from "../services/tournament/schedule.js";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -411,6 +411,10 @@ export function vipPage({ ctx, t, stages, tickets, names, channels, categories, 
 const scheduleUrl = (ctx, t) => `${base(ctx.guild, t)}/calendar`;
 const openSlots = s => s.days.reduce((n, d) => n + d.slots.filter(x => !x.user_id).length, 0);
 const dayWhen = (day, i) => (day.starts_at ? formatDay(day.starts_at) : `Day ${i + 1}, no date yet`);
+const gameList = (section, day) => {
+    const times = gameTimes(section, day);
+    return times.length ? `<span class="muted small">Games ${times.map(formatClock).join(" · ")}</span>` : "";
+};
 
 function mySlotsCard(schedule, me) {
     const mine = schedule.flatMap(s => s.days.flatMap(d => d.slots.filter(x => x.user_id === me)
@@ -495,7 +499,7 @@ export function scheduleStagesPage({ ctx, t, schedule, me, mode, channels = [] }
 export function scheduleViewPage({ ctx, t, schedule, section, names, me, canEdit }) {
     const url = scheduleUrl(ctx, t);
     const day = (d, i) => `<div class="schedule-day">
-  <div class="day-head"><strong>${h(dayWhen(d, i))}</strong>${d.label ? `<span class="muted small">${h(d.label)}</span>` : ""}</div>
+  <div class="day-head"><strong>${h(dayWhen(d, i))} · ${h(dayTitle(section, d, i))}</strong>${gameList(section, d)}</div>
   <div class="slot-roles">${slotRoles(url, names, me, d, false)}</div></div>`;
     const lines = String(section.info_lines ?? "").split("\n").map(l => l.trim()).filter(Boolean);
     const info = lines.length || section.live ? `<ul class="plain">${lines.map(l => `<li>${h(l)}</li>`).join("")}${section.live ? `<li><span class="badge badge-vip">Live streamed</span></li>` : ""}</ul>` : "";
@@ -518,11 +522,12 @@ export function scheduleEditPage({ ctx, t, schedule, section, names, me }) {
   <div class="day-head">
     <form method="post" action="${url}/days/${d.id}" class="day-form">
       <input type="datetime-local" name="starts_at" value="${h(toInput(d.starts_at))}" aria-label="Date and time">
-      <input name="label" value="${h(d.label ?? "")}" maxlength="100" placeholder="Label, e.g. host emoji" aria-label="Label">
+      <input name="label" value="${h(d.label ?? "")}" maxlength="100" placeholder="${h(dayTitle(section, { ...d, label: "" }, i))}" aria-label="Group">
       <button class="small">Save</button></form>
-    <span class="muted small">${h(dayWhen(d, i))} · ${open ? `${open} open` : "fully staffed"}</span>
+    <span class="muted small">${h(dayTitle(section, d, i))} · ${h(dayWhen(d, i))} · ${open ? `${open} open` : "fully staffed"}</span>
     <form method="post" action="${url}/days/${d.id}/delete" data-confirm="Remove this match day and its staff slots?" class="push-right"><button class="link small danger-text">Remove day</button></form>
   </div>
+  ${gameList(section, d)}
   <div class="slot-roles">${slotRoles(url, names, me, d, true)}</div>
   <form method="post" action="${url}/days/${d.id}/slots" class="day-form"><select name="role" aria-label="Role">${roleOptions}</select><button class="small">Add slot</button></form></div>`;
     };
@@ -538,6 +543,10 @@ ${stageTabs(url, "edit", schedule, section.id)}
   <form method="post" action="${url}/sections/${section.id}" class="stack">
     <div class="row-between"><input name="name" value="${h(section.name)}" maxlength="60" class="title-input" aria-label="Stage name">
       <label class="check"><input type="checkbox" name="live" value="1"${section.live ? " checked" : ""}> Live streamed</label></div>
+    <div class="actions">
+      <label>Games per day<input type="number" name="games" min="1" max="20" value="${h(section.games ?? 4)}" required class="short"></label>
+      <label>Minutes between games<input type="number" name="game_minutes" min="5" max="240" value="${h(section.game_minutes ?? 40)}" required class="short"></label>
+    </div>
     <textarea name="lines" rows="3" maxlength="600" placeholder="One line each, e.g. 18 teams + 2 vips / lobby">${h(section.info_lines ?? "")}</textarea>
     <div class="actions"><button class="small">Save stage</button></div>
   </form>
@@ -546,9 +555,9 @@ ${stageTabs(url, "edit", schedule, section.id)}
     <form method="post" action="${url}/sections/${section.id}/delete" data-confirm="Remove ${h(section.name)} and its match days from the schedule?"><button class="small danger">Remove stage</button></form></div>
 </section></div>
 <aside class="side"><section class="card"><h2>Date this stage</h2>
-  <p class="muted small">${section.days.length} match day${section.days.length === 1 ? "" : "s"}, usually one per group. Pick the first and how far apart they are; all start at the same time (${h(zoneLabel())}). Add or remove match days to spread the stage over more or fewer days.</p>
+  <p class="muted small">${section.days.length} match day${section.days.length === 1 ? "" : "s"}, one group per day. Pick the first day and its first game; the next groups follow on the days after, at the same time (${h(zoneLabel())}).</p>
   <form method="post" action="${url}/sections/${section.id}/dates" class="stack">
-    <label>First match day<input type="datetime-local" name="first" required value="${h(toInput(firstDefault))}"></label>
+    <label>First game of the first day<input type="datetime-local" name="first" required value="${h(toInput(firstDefault))}"></label>
     <label>Days between match days<input type="number" name="every" min="0" max="14" value="1" required></label>
     <button>Set dates</button></form></section></aside></div>`;
     return tournamentLayout({ ctx, t, active: "calendar", title: `Edit ${section.name}`, crumb: [...modeCrumb(url, "edit"), [section.name]], body });

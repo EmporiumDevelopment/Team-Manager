@@ -358,6 +358,12 @@ const COLUMNS = [
     ["tournaments", "schedule_show_staff", "TINYINT NOT NULL DEFAULT 0"],
     // The schedule's own message in a schedule channel, with an optional banner and footer.
     ["tournaments", "schedule_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    // Each match day is one group playing its games back to back from the day's time.
+    ["tournament_schedule_sections", "games", "INT NOT NULL DEFAULT 4"],
+    ["tournament_schedule_sections", "game_minutes", "INT NOT NULL DEFAULT 40"],
+    // The planned stage a section came from ("Quarter finals"), so it can be renamed and
+    // still follow the settings. NULL for stages added by hand.
+    ["tournament_schedule_sections", "plan_name", "VARCHAR(60) DEFAULT NULL"],
     ["tournaments", "schedule_message_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "schedule_image_url", "VARCHAR(500) DEFAULT NULL"],
     ["tournaments", "schedule_footer", "VARCHAR(100) DEFAULT NULL"],

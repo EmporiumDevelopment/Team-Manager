@@ -2,7 +2,7 @@ import { q, placeholders, withTransaction, TournamentError } from "./db.js";
 import { emit } from "./events.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT, presetInfo, presetRules } from "./presets.js";
 import { parsePlacementPoints } from "./scoring.js";
-import { buildSchedule } from "./schedule.js";
+import { buildSchedule, syncSchedule } from "./schedule.js";
 
 // Tournament records and their lifecycle:
 //   draft -> registration (sign-ups + roster edits open) -> closed -> in_progress -> completed
@@ -157,7 +157,9 @@ export async function updateSettings(t, input) {
     const keys = Object.keys(changes);
     if (!keys.length) return t;
     await q(null, `UPDATE tournaments SET ${keys.map(k => `${k} = ?`).join(", ")} WHERE id = ?`, [...keys.map(k => changes[k]), t.id]);
-    return { ...t, ...changes };
+    const updated = { ...t, ...changes };
+    await syncSchedule(t, updated);
+    return updated;
 }
 
 const TRANSITIONS = {

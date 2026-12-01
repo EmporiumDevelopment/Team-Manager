@@ -505,7 +505,7 @@ export function guildRouter(client) {
         return { ok: "Stage added.", redirect: `${req.baseUrl}/calendar/edit/${id}` };
     }));
     tournament.post("/calendar/sections/:id", calBack, action(async req => {
-        await Schedule.updateSection(req.t, req.params.id, { name: req.body.name, lines: req.body.lines, live: req.body.live === "1" });
+        await Schedule.updateSection(req.t, req.params.id, { name: req.body.name, lines: req.body.lines, live: req.body.live === "1", games: req.body.games ?? null, gameMinutes: req.body.game_minutes ?? null });
         return { ok: "Stage saved." };
     }));
     tournament.post("/calendar/sections/:id/delete", calBack, action(async req => {

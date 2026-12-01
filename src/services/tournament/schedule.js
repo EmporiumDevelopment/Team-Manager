@@ -2,6 +2,7 @@ import { DateTime } from "luxon";
 import { q, TournamentError, withTransaction } from "./db.js";
 import { planStages } from "./stages.js";
 import { emit } from "./events.js";
+import { groupColour } from "./groupNames.js";
 
 // The tournament schedule shown under the information embed: sections (group stage,
 // quarter finals, ...) with match days, a few info lines each ("18 teams / lobby",
@@ -27,7 +28,7 @@ export function plannedSections(t, teamCount = t.max_teams) {
         const perLobby = i === 0 ? Math.ceil(Number(teamCount) / s.groupCount) : Number(t.teams_per_group);
         const lines = [`${perLobby} teams / lobby`, `${games} matches`];
         if (next) lines.push(`Top ${s.advancePerGroup} qualify to ${next.name.toLowerCase()}`);
-        return { name: s.name, lines: lines.join("\n"), live: next ? 0 : 1, days: s.groupCount };
+        return { name: s.name, lines: lines.join("\n"), live: next ? 0 : 1, days: s.groupCount, games };
     });
 }
 
@@ -47,10 +48,81 @@ export async function buildSchedule(conn, t) {
     }
     let position = 0;
     for (const s of plannedSections(t)) {
-        const section = await q(conn, "INSERT INTO tournament_schedule_sections (tournament_id, position, name, info_lines, live) VALUES (?, ?, ?, ?, ?)",
-            [t.id, position++, s.name, s.lines, s.live]);
+        const section = await q(conn, "INSERT INTO tournament_schedule_sections (tournament_id, position, name, plan_name, info_lines, live, games) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [t.id, position++, s.name, s.name, s.lines, s.live, s.games]);
         for (let d = 0; d < s.days; d++) await insertDay(conn, t.id, section.insertId, d);
     }
+}
+
+// After the settings change (e.g. max teams 64 -> 128): add the stages the new plan has
+// (Quarter finals), drop the planned ones it no longer has, and bring each planned
+// stage's match days, info lines, games and live flag in line. Anything staff changed
+// by hand (a different number of days, own info lines) is left alone, as are dates,
+// claims and stages added by hand.
+export async function syncSchedule(before, after) {
+    const oldPlan = plannedSections(before), newPlan = plannedSections(after);
+    if (JSON.stringify(oldPlan) === JSON.stringify(newPlan)) return false;
+    const key = name => String(name ?? "").trim().toLowerCase();
+    const oldBy = new Map(oldPlan.map(p => [key(p.name), p]));
+    const newBy = new Map(newPlan.map(p => [key(p.name), p]));
+    const sections = await getSchedule(after);
+    const planKey = s => key(s.plan_name ?? (oldBy.has(key(s.name)) ? s.name : null));
+
+    await withTransaction(async conn => {
+        const kept = new Map();
+        for (const s of sections) {
+            const k = planKey(s);
+            if (!k) continue;
+            if (!newBy.has(k)) {
+                await q(conn, "DELETE FROM tournament_schedule_slots WHERE day_id IN (SELECT id FROM tournament_schedule_days WHERE section_id = ?)", [s.id]);
+                await q(conn, "DELETE FROM tournament_schedule_days WHERE section_id = ?", [s.id]);
+                await q(conn, "DELETE FROM tournament_schedule_sections WHERE id = ?", [s.id]);
+            } else if (!kept.has(k)) {
+                kept.set(k, s);
+            }
+        }
+        let position = 0;
+        for (const plan of newPlan) {
+            const k = key(plan.name);
+            const s = kept.get(k);
+            if (!s) {
+                const created = await q(conn, "INSERT INTO tournament_schedule_sections (tournament_id, position, name, plan_name, info_lines, live, games) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [after.id, position++, plan.name, plan.name, plan.lines, plan.live, plan.games]);
+                for (let d = 0; d < plan.days; d++) await insertDay(conn, after.id, created.insertId, d);
+                continue;
+            }
+            const old = oldBy.get(k);
+            const untouched = (field, value) => old && String(field ?? "") === String(value ?? "");
+            await q(conn, "UPDATE tournament_schedule_sections SET position = ?, plan_name = ?, info_lines = ?, live = ?, games = ? WHERE id = ?", [
+                position++, plan.name,
+                untouched(s.info_lines, old?.lines) ? plan.lines : s.info_lines,
+                untouched(s.live, old?.live) ? plan.live : s.live,
+                untouched(s.games, old?.games) ? plan.games : s.games,
+                s.id,
+            ]);
+            if (!old || s.days.length !== old.days || plan.days === old.days) continue;
+            if (plan.days > s.days.length) {
+                // New days follow the stage's last one, a day apart, at the same time.
+                const last = s.days.at(-1);
+                for (let d = s.days.length; d < plan.days; d++) {
+                    const step = d - s.days.length + 1;
+                    const startsAt = last?.starts_at ? Number(last.starts_at) + step * DAY_MS : null;
+                    await insertDay(conn, after.id, s.id, (last?.position ?? -1) + step, startsAt);
+                }
+            } else {
+                for (const day of s.days.slice(plan.days)) {
+                    await q(conn, "DELETE FROM tournament_schedule_slots WHERE day_id = ?", [day.id]);
+                    await q(conn, "DELETE FROM tournament_schedule_days WHERE id = ?", [day.id]);
+                }
+            }
+        }
+        // Stages added by hand keep their order, after the planned ones.
+        for (const s of sections) {
+            if (!planKey(s)) await q(conn, "UPDATE tournament_schedule_sections SET position = ? WHERE id = ?", [position++, s.id]);
+        }
+    });
+    changed(after);
+    return true;
 }
 
 export async function rebuildSchedule(t) {
@@ -111,12 +183,16 @@ export async function addSection(t, name) {
     return id;
 }
 
-export async function updateSection(t, sectionId, { name, lines, live }) {
+export async function updateSection(t, sectionId, { name, lines, live, games = null, gameMinutes = null }) {
     const section = await owned("tournament_schedule_sections", t, sectionId);
     const clean = cleanText(name, 60, "The name");
     if (!clean) throw new TournamentError("The section needs a name.");
-    await q(null, "UPDATE tournament_schedule_sections SET name = ?, info_lines = ?, live = ? WHERE id = ?",
-        [clean, cleanText(lines, 600, "The info lines"), live ? 1 : 0, section.id]);
+    const count = games === null ? Number(section.games) : Number(games);
+    const gap = gameMinutes === null ? Number(section.game_minutes) : Number(gameMinutes);
+    if (!Number.isInteger(count) || count < 1 || count > 20) throw new TournamentError("Games per day must be 1 to 20.");
+    if (!Number.isInteger(gap) || gap < 5 || gap > 240) throw new TournamentError("Minutes between games must be 5 to 240.");
+    await q(null, "UPDATE tournament_schedule_sections SET name = ?, info_lines = ?, live = ?, games = ?, game_minutes = ? WHERE id = ?",
+        [clean, cleanText(lines, 600, "The info lines"), live ? 1 : 0, count, gap, section.id]);
     changed(t);
 }
 
@@ -241,6 +317,25 @@ async function dayName(dayId) {
 }
 
 // "Monday 9.3", like the club's schedules.
+// A match day is one group's whole day: "Group Red" for day 1 of a multi-day stage,
+// the stage name ("Finals") for a one-day stage, unless the day has its own label.
+export function dayTitle(section, day, index) {
+    if (day.label) return day.label;
+    return section.days.length > 1 ? `Group ${groupColour(index + 1).name}` : section.name;
+}
+
+// When each game of the day starts (for staff on the panel): the day's time is game 1,
+// then one every game_minutes.
+export function gameTimes(section, day) {
+    if (!day.starts_at) return [];
+    const gap = Number(section.game_minutes || 40) * 60 * 1000;
+    return Array.from({ length: Number(section.games || 1) }, (_, k) => Number(day.starts_at) + k * gap);
+}
+
+export function formatClock(ms) {
+    return DateTime.fromMillis(Number(ms), { zone: ZONE }).toFormat("HH:mm");
+}
+
 export function formatDay(ms) {
     return DateTime.fromMillis(Number(ms), { zone: ZONE }).toFormat("cccc d.L");
 }
@@ -253,19 +348,11 @@ export function scheduleText(t, sections) {
     const out = [];
     for (const section of sections) {
         out.push(`__**${section.name.toUpperCase()}**__`);
-        let labels = [];
         section.days.forEach((day, i) => {
-            const when = day.starts_at ? `**${formatDay(day.starts_at)}** · <t:${Math.floor(Number(day.starts_at) / 1000)}:t>` : `**Day ${i + 1}**`;
-            // Lobbies on the same night share a line: "A and B **Sunday 15.3**".
-            const prev = section.days[i - 1];
-            if (!t.schedule_show_staff && day.starts_at && Number(prev?.starts_at) === Number(day.starts_at)) {
-                labels.push(day.label || "lobby");
-                const names = labels.length > 2 ? `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}` : labels.join(" and ");
-                out[out.length - 1] = `${names} ${when}`;
-                return;
-            }
-            labels = [day.label || "lobby"];
-            out.push(`${day.label ? `${day.label} ` : ""}${when}`);
+            const title = dayTitle(section, day, i);
+            out.push(day.starts_at
+                ? `**${formatDay(day.starts_at)}** · ${title} · <t:${Math.floor(Number(day.starts_at) / 1000)}:t>`
+                : `**Day ${i + 1}** · ${title}`);
             if (t.schedule_show_staff) {
                 const staff = Object.keys(ROLES).map(role => {
                     const people = day.slots.filter(s => s.role === role && s.user_id).map(s => `<@${s.user_id}>`);
