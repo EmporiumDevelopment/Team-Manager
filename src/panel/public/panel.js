@@ -19,7 +19,8 @@ document.addEventListener("submit", async event => {
     button.disabled = true;
     button.textContent = "Uploading…";
     try {
-        const response = await fetch(`${form.action}?name=${encodeURIComponent(name)}`, { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
+        const kind = form.querySelector("select[name=kind]")?.value ?? "results";
+        const response = await fetch(`${form.action}?name=${encodeURIComponent(name)}&kind=${encodeURIComponent(kind)}`, { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
         const data = await response.json();
         if (data.redirect) window.location.href = data.redirect;
         else window.alert(data.error || "Upload failed.");

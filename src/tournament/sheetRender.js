@@ -102,6 +102,38 @@ export async function renderSheet(template, rows, { showWins = true, tokens = {}
         ctx.fillText(fitText(ctx, text, col.nameWidth, size), col.name, y);
     }
 
+    drawExtras(ctx, layout, tokens, date);
+    return canvas.encode("png");
+}
+
+// Team list: a tile per team, logo centred in its square and the name in the strip below.
+// teams: [{ name, logo? (decoded image) }]; tiles fill left to right, then down.
+export async function renderTeamList(template, teams, { tokens = {}, date = Date.now() } = {}) {
+    registerFonts();
+    const img = await background(template);
+    const { layout } = template;
+    const g = layout.grid;
+    const canvas = createCanvas(img.width, img.height);
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    ctx.fillStyle = layout.font.color;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+    const upper = layout.font.uppercase !== false;
+    teams.slice(0, g.columns * g.rowTops.length).forEach((team, i) => {
+        const cx = g.left + (i % g.columns) * g.colStep + g.tileWidth / 2;
+        const top = g.rowTops[Math.floor(i / g.columns)];
+        if (team.logo && layout.logo?.enabled !== false) drawContained(ctx, team.logo, cx, top + g.tileHeight / 2, Math.min(layout.logo.size, g.tileWidth, g.tileHeight));
+        const text = upper ? String(team.name ?? "").toUpperCase() : String(team.name ?? "");
+        ctx.fillText(fitText(ctx, text, g.nameWidth, layout.font.size), cx, top + g.stripOffset);
+    });
+    drawExtras(ctx, layout, tokens, date);
+    return canvas.encode("png");
+}
+
+// The optional date and caption (both sheet kinds).
+function drawExtras(ctx, layout, tokens, date) {
+    ctx.fillStyle = layout.font.color;
     if (layout.date?.enabled) {
         ctx.font = font(layout.date.size, 600);
         ctx.textAlign = "left";
@@ -128,7 +160,6 @@ export async function renderSheet(template, rows, { showWins = true, tokens = {}
         });
         ctx.restore();
     }
-    return canvas.encode("png");
 }
 
 // Logos for the rows: image bytes by team logo URL, decoded once per render.

@@ -30,10 +30,10 @@ import {
 } from "../services/tournament/checkin.js";
 import { postCheckInMessages } from "../tournament/checkin.js";
 import {
-    createTemplate, deleteTemplate, getTemplate, listTemplates, setStageTemplate, setTournamentTemplate, updateTemplate,
+    createTemplate, deleteTemplate, getTemplate, listTemplates, setStageTemplate, setTeamListTemplate, setTournamentTemplate, updateTemplate,
 } from "../services/tournament/sheets.js";
-import { imageSize, renderSheet } from "../tournament/sheetRender.js";
-import { buildSheet, postSheets } from "../tournament/sheetPost.js";
+import { imageSize, renderSheet, renderTeamList } from "../tournament/sheetRender.js";
+import { buildSheet, buildTeamList, postSheets, postTeamList } from "../tournament/sheetPost.js";
 import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
 import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams, setBotCheckInPercent } from "../services/tournament/testMode.js";
 
@@ -189,7 +189,7 @@ export function guildRouter(client) {
             } catch {
                 throw new TournamentError("That file isn't an image the bot can read.");
             }
-            const id = await createTemplate(req.guild.id, req.query.name, buffer, size);
+            const id = await createTemplate(req.guild.id, req.query.name, buffer, size, req.query.kind === "teamlist" ? "teamlist" : "results");
             log(req, `🖼️ Results sheet template **${String(req.query.name).slice(0, 80)}** uploaded`);
             res.json({ redirect: `${req.baseUrl}/sheets/${id}?ok=${encodeURIComponent("Uploaded. Line the rows up with your design, then save.")}` });
         } catch (error) {
@@ -215,6 +215,12 @@ export function guildRouter(client) {
     router.get("/sheets/:templateId/preview.png", async (req, res) => {
         const template = await loadTemplate(req, res);
         if (!template) return;
+        if (template.kind === "teamlist") {
+            const png = await renderTeamList(template, SAMPLE.map(name => ({ name })), { tokens: { stage: "Grand finals", group: "Grand finals", game: "" } });
+            res.setHeader("Content-Type", "image/png");
+            res.setHeader("Cache-Control", "private, max-age=300");
+            return res.send(png);
+        }
         const overall = req.query.kind !== "game";
         const rows = SAMPLE.map((name, i) => ({ pos: i + 1, name, wins: i < 3 ? 1 : 0, place: Math.max(0, 16 - i), kills: 18 - (i % 7), total: 34 - i * 2 }));
         const png = await renderSheet(template, rows, { showWins: overall, tokens: { stage: "Quarter finals", group: "Group C", game: "Game 1" } });
@@ -227,6 +233,22 @@ export function guildRouter(client) {
         const b = req.body;
         const template = await getTemplate(req.guild.id, req.params.templateId);
         if (!template) throw new TournamentError("Template not found.");
+        if (template.kind === "teamlist") {
+            await updateTemplate(req.guild.id, template.id, {
+                name: b.name,
+                layout: {
+                    grid: {
+                        left: b.grid_left, colStep: b.grid_colStep, columns: b.grid_columns, rowTops: b.grid_rowTops,
+                        tileWidth: b.grid_tileWidth, tileHeight: b.grid_tileHeight, stripOffset: b.grid_stripOffset, nameWidth: b.grid_nameWidth,
+                    },
+                    font: { size: b.font_size, color: b.font_color, uppercase: b.font_uppercase },
+                    logo: { enabled: b.logo_enabled, size: b.logo_size },
+                    date: { enabled: b.date_enabled, x: b.date_x, y: b.date_y, size: b.date_size },
+                    caption: { enabled: b.caption_enabled, text: b.caption_text, x: b.caption_x, y: b.caption_y, size: b.caption_size, rotation: b.caption_rotation, color: b.caption_color },
+                },
+            });
+            return { ok: "Layout saved." };
+        }
         const columns = template.layout.columns.map((_, i) => Object.fromEntries(["pos", "logo", "name", "nameWidth", "wins", "place", "kills", "total"].map(f => [f, b[`c${i}_${f}`]])));
         await updateTemplate(req.guild.id, template.id, {
             name: b.name,
@@ -518,6 +540,30 @@ export function guildRouter(client) {
     tournament.post("/stages/:stageId/sheet-template", (req, res, next) => { req.backPath = `/stages/${Number(req.params.stageId) || 0}`; next(); }, action(async req => {
         await setStageTemplate(req.t, req.params.stageId, Number(req.body.template_id) || null);
         return { ok: "Results sheet for this stage saved." };
+    }));
+
+    tournament.post("/teamlist-template", action(async req => {
+        await setTeamListTemplate(req.t, Number(req.body.template_id) || null);
+        return { ok: "Team list sheet saved." };
+    }));
+
+    tournament.get("/stages/:stageId/teamlist.png", async (req, res, next) => {
+        try {
+            const sheet = await buildTeamList(req.t, req.params.stageId);
+            res.setHeader("Content-Type", "image/png");
+            res.setHeader("Content-Disposition", `inline; filename="${sheet.filename}"`);
+            res.setHeader("Cache-Control", "no-store");
+            res.send(sheet.buffer);
+        } catch (error) {
+            if (error instanceof TournamentError) return res.status(400).send(views.messagePage("Can't make that sheet", error.message, { user: req.user }));
+            next(error);
+        }
+    });
+
+    tournament.post("/stages/:stageId/teamlist/post", stageBack, action(async req => {
+        const sheet = await postTeamList(client, req.t, req.params.stageId, req.body.target === "results" ? "results" : "announce", req.user.id);
+        const extra = sheet.teams.length > sheet.slots ? ` Only the first ${sheet.slots} of ${sheet.teams.length} teams fit on the template.` : "";
+        return { ok: `Team list posted.${extra}` };
     }));
 
     tournament.get("/groups/:groupId/sheet.png", async (req, res, next) => {

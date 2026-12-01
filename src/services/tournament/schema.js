@@ -258,6 +258,9 @@ const COLUMNS = [
     // Which results sheet background to use: per stage, else the tournament default.
     ["tournaments", "sheet_template_id", "INT DEFAULT NULL"],
     ["tournament_stages", "sheet_template_id", "INT DEFAULT NULL"],
+    // "results" (standings sheets) or "teamlist" (logo + name tiles, e.g. the finalists).
+    ["tournament_sheet_templates", "kind", "VARCHAR(20) NOT NULL DEFAULT 'results'"],
+    ["tournaments", "teamlist_template_id", "INT DEFAULT NULL"],
     // Styled group spaces: results + room-id channels and "-----" divider channels.
     ["tournament_groups", "results_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournament_groups", "room_channel_id", "VARCHAR(30) DEFAULT NULL"],
