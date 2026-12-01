@@ -28,7 +28,8 @@ const LAYOUT = [
     { key: "vip_channel_id", name: "vip", access: "read", topic: "Buy a VIP slot." },
 ];
 
-const BOT = [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ReadMessageHistory, P.ManageMessages, P.MentionEveryone];
+const BOT = [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.ReadMessageHistory, P.ManageMessages, P.MentionEveryone,
+    P.CreatePrivateThreads, P.SendMessagesInThreads, P.ManageThreads];
 const STAFF = [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.EmbedLinks, P.AttachFiles];
 
 // Who sees the public channels: nobody but staff while the tournament is private
@@ -143,10 +144,10 @@ export async function syncCaptainChat(client, t) {
 }
 
 // Sends a captain (or would-be captain) a message: by DM; when their DMs are closed,
-// accepted captains are pinged in captain-chat, and anyone who can't see captain-chat
-// (a team still being verified, a denied team) gets it privately the next time they
-// press "My team" on the sign-up message. Requests with buttons (captain transfers)
-// already show under "My team", so they aren't stored. Returns "dm", "chat", "notice"
+// accepted captains are pinged in captain-chat; anyone who can't see captain-chat (a
+// team still being verified, a denied team) gets a private thread in the registration
+// channel; and failing that it's shown the next time they press "My team". Requests with buttons (captain transfers)
+// already show under "My team", so they aren't stored. Returns "dm", "chat", "thread", "notice"
 // or null.
 export async function messageCaptain(client, tournament, userId, payload) {
     const message = typeof payload === "string" ? { content: payload } : payload;
@@ -167,6 +168,31 @@ export async function messageCaptain(client, tournament, userId, payload) {
             return false;
         });
         if (sent) return "chat";
+    }
+    // Not a captain yet: a private thread in the registration channel, with them added
+    // (which notifies them). Only they and staff can see it.
+    const signup = guild && exists(guild, t.signup_channel_id) ? guild.channels.cache.get(t.signup_channel_id) : null;
+    if (signup?.threads?.create && member) {
+        const thread = await signup.threads.create({
+            name: `Message for ${member.displayName ?? member.user?.username ?? "captain"}`.slice(0, 100),
+            type: ChannelType.PrivateThread, invitable: false, autoArchiveDuration: 1440,
+            reason: "Couldn't DM a tournament message",
+        }).catch(error => {
+            console.error("[tournament] Couldn't open a private thread:", error.message);
+            return null;
+        });
+        if (thread) {
+            const sent = await thread.members.add(userId)
+                .then(() => thread.send({ ...message, content: `<@${userId}> your DMs are closed, so this is here (only you and the staff can see it).${message.content ? `
+${message.content}` : ""}`, allowedMentions: { users: [userId] } }))
+                .then(() => true)
+                .catch(error => {
+                    console.error("[tournament] Couldn't post in the private thread:", error.message);
+                    return false;
+                });
+            if (sent) return "thread";
+            await thread.delete().catch(() => {});
+        }
     }
     if (message.components?.length) return null;
     const text = message.content || message.embeds?.map(e => e.data?.description ?? e.description).filter(Boolean).join("\n");

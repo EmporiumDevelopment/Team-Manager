@@ -305,8 +305,8 @@ async function handleComponent(interaction, t, action) {
         sendTournamentLog(interaction.client, t.guild_id, `👑 <@${interaction.user.id}> asked <@${user.id}> to take over **${team.name}** (${t.name}).`);
         return show(interaction, done(delivered === "dm"
             ? `📨 Sent <@${user.id}> a request to take over **${team.name}**. You stay captain until they accept (within 24 hours).`
-            : delivered === "chat"
-                ? `📨 <@${user.id}> has DMs closed, so the request was posted for them in the captain chat. They have 24 hours to accept; you stay captain until then.`
+            : delivered === "chat" || delivered === "thread"
+                ? `📨 <@${user.id}> has DMs closed, so the request was posted for them in ${delivered === "chat" ? "the captain chat" : "a private thread in the registration channel"}. They have 24 hours to accept; you stay captain until then.`
                 : `📨 Request created, but <@${user.id}> has DMs closed. They can accept it with **My team** on the sign-up message within 24 hours. You stay captain until then.`));
     }
 
