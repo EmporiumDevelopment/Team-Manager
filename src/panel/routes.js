@@ -36,6 +36,9 @@ import { imageSize, renderSheet, renderTeamList } from "../tournament/sheetRende
 import { buildSheet, buildTeamList, postSheets, postTeamList } from "../tournament/sheetPost.js";
 import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
 import * as Schedule from "../services/tournament/schedule.js";
+import { can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff } from "../services/panelAccess.js";
+import { getManagerRoleId } from "../services/botManager.js";
+import { allowed, hideForbidden, isMasterLevel } from "./permissionRules.js";
 import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams, setBotCheckInPercent } from "../services/tournament/testMode.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
@@ -109,12 +112,70 @@ export function guildRouter(client) {
     const log = (req, text) => sendTournamentLog(client, req.guild.id, `🖥️ ${text} (<@${req.user.id}> on the panel)`);
 
     router.use((req, res, next) => {
-        const allowed = req.guilds.some(g => g.id === req.params.guildId);
-        req.guild = allowed ? client.guilds.cache.get(req.params.guildId) : null;
-        if (!req.guild) return res.status(403).send(views.messagePage("No access", "You don't have the bot manager role in that server.", { user: req.user }));
+        const entry = req.guilds.find(g => g.id === req.params.guildId);
+        req.guild = entry ? client.guilds.cache.get(req.params.guildId) : null;
+        if (!req.guild) return res.status(403).send(views.messagePage("No access", "You don't have panel access in that server.", { user: req.user }));
+        req.access = entry.access;
         req.ctx = { user: req.user, guild: req.guild, flash: flash(req) };
+        // Pages only show the buttons this person may press (see permissionRules.js).
+        const send = res.send.bind(res);
+        res.send = body => send(typeof body === "string" && body.startsWith("<!doctype html") ? hideForbidden(body, req.access) : body);
+        if (req.method === "POST" && !allowed(req.access, req.path, req.body)) {
+            const message = "You don't have permission to do that. Ask the server's panel master.";
+            if (req.path === "/sheets/upload") return res.status(403).json({ error: message });
+            return res.redirect(withMessage(backUrl(req), "err", message));
+        }
         next();
     });
+
+    // ---------- staff & permissions (master / developer only) ----------
+
+    const masterOnly = (req, res, next) => (isMasterLevel(req.access) ? next()
+        : res.status(403).send(views.messagePage("No access", "Only the server's panel master can manage staff.", { user: req.user })));
+
+    router.get("/staff", masterOnly, async (req, res) => {
+        const [staff, masterId, roleId] = await Promise.all([listStaff(req.guild.id), getMasterId(req.guild.id), getManagerRoleId(req.guild.id)]);
+        const roleMembers = roleId ? [...(req.guild.roles.cache.get(roleId)?.members?.values() ?? [])].filter(m => !m.user.bot) : [];
+        const names = await memberNames(req.guild, [masterId, ...staff.map(s => s.user_id)]);
+        res.send(views.staffPage({ ...req.ctx, staff, masterId, names, roleMembers, permissions: PERMISSIONS }));
+    });
+
+    async function resolveStaffMember(guild, query) {
+        const text = String(query ?? "").trim().replace(/^<@!?(\d+)>$/, "$1").replace(/^@/, "");
+        if (!text) throw new TournamentError("Enter a username or user ID.");
+        let member = /^\d{15,25}$/.test(text) ? await guild.members.fetch(text).catch(() => null) : null;
+        if (!member) {
+            const found = await Promise.resolve().then(() => guild.members.search({ query: text, limit: 10 })).catch(() => null);
+            const lower = text.toLowerCase();
+            member = found?.find(m => m.user.username.toLowerCase() === lower || m.displayName.toLowerCase() === lower) ?? null;
+        }
+        if (!member) throw new TournamentError(`Couldn't find "${text}" in this server.`);
+        if (member.user.bot) throw new TournamentError("Bots can't be panel staff.");
+        return member;
+    }
+    const permsFrom = body => Object.keys(PERMISSIONS).filter(p => body[`perm_${p}`] === "1");
+    const staffBack = (req, res, next) => { req.backPath = "/staff"; next(); };
+
+    router.post("/staff", staffBack, action(async req => {
+        const member = await resolveStaffMember(req.guild, req.body.member);
+        if (member.id === await getMasterId(req.guild.id)) throw new TournamentError("That's the master: they already have every permission.");
+        if (isDeveloper(member.id)) throw new TournamentError("That's the bot developer: they already have every permission.");
+        await saveStaff(req.guild.id, member.id, permsFrom(req.body), req.user.id);
+        log(req, `🛡️ <@${member.id}> added to panel staff`);
+        return { ok: `@${member.displayName} added to the staff.` };
+    }));
+    router.post("/staff/:userId", staffBack, action(async req => {
+        const staff = await listStaff(req.guild.id);
+        if (!staff.some(s => s.user_id === req.params.userId)) throw new TournamentError("That person isn't on the staff list.");
+        await saveStaff(req.guild.id, req.params.userId, permsFrom(req.body), req.user.id);
+        log(req, `🛡️ Panel permissions for <@${req.params.userId}> changed`);
+        return { ok: "Permissions saved." };
+    }));
+    router.post("/staff/:userId/delete", staffBack, action(async req => {
+        await removeStaff(req.guild.id, req.params.userId);
+        log(req, `🛡️ <@${req.params.userId}> removed from panel staff`);
+        return { ok: "Removed from the staff." };
+    }));
 
     // ---------- server home & bans ----------
 
@@ -410,7 +471,7 @@ export function guildRouter(client) {
         return { ok: `You're ${role.toLowerCase()} for ${day}.` };
     }));
     tournament.post("/calendar/slots/:id/release", calBack, action(async req => {
-        const { role, day, userId } = await Schedule.releaseSlot(req.t, req.params.id);
+        const { role, day, userId } = await Schedule.releaseSlot(req.t, req.params.id, { actorId: req.user.id, mayReleaseOthers: can(req.access, "schedule") });
         log(req, userId === req.user.id ? `📅 Left **${role}** for ${day} (${req.t.name})` : `📅 Took <@${userId}> off **${role}** for ${day} (${req.t.name})`);
         return { ok: "Slot released." };
     }));

@@ -392,3 +392,8 @@ button.link:hover { opacity: 1; }
 input.short { max-width: 180px; }
 input.title-input { font-weight: 600; max-width: 280px; }
 ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+
+/* staff */
+.staff-row summary { cursor: pointer; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.staff-row[open] summary { margin-bottom: 12px; }
+.staff-row form + form { margin-top: 10px; }

@@ -9,6 +9,17 @@ const TABLES = [
         role_id VARCHAR(30) DEFAULT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // Panel staff added by a server's master, with their permissions (see panelAccess.js).
+    `CREATE TABLE IF NOT EXISTS panel_staff (
+        guild_id VARCHAR(30) NOT NULL,
+        user_id VARCHAR(30) NOT NULL,
+        permissions VARCHAR(500) NOT NULL DEFAULT '',
+        added_by VARCHAR(30) DEFAULT NULL,
+        added_at BIGINT NOT NULL,
+        PRIMARY KEY (guild_id, user_id),
+        INDEX idx_panel_staff_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // Web panel logins. Only a SHA-256 of the session token is stored.
     `CREATE TABLE IF NOT EXISTS panel_sessions (
         token_hash CHAR(64) PRIMARY KEY,
@@ -312,6 +323,8 @@ const COLUMNS = [
     // Schedule: a note under it (e.g. "Games start at 20:00 CET every day") and whether
     // the staff who claimed each day are listed on the public schedule.
     ["tournaments", "schedule_note", "VARCHAR(200) DEFAULT NULL"],
+    // The server's panel master (see panelAccess.js).
+    ["bot_manager_settings", "master_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "schedule_show_staff", "TINYINT NOT NULL DEFAULT 0"],
     // Styled group spaces: results + room-id channels and "-----" divider channels.
     ["tournament_groups", "results_channel_id", "VARCHAR(30) DEFAULT NULL"],

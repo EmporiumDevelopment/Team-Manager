@@ -1,9 +1,9 @@
 import crypto from "crypto";
 import { q } from "../services/tournament/db.js";
-import { managedGuildsFor } from "../services/botManager.js";
+import { accessVersion, panelGuildsFor } from "../services/panelAccess.js";
 
-// Discord login for the web panel. Only members holding a server's bot manager role
-// (/botmanager role) get in, and only to the servers where they hold it.
+// Discord login for the web panel. Who gets in, and with what permissions, is decided
+// in services/panelAccess.js (developer, server master, staff, bot manager role).
 //
 // Sessions: a random token in an HttpOnly cookie; the database keeps only its SHA-256.
 // Access is re-checked against Discord every RECHECK_MS, so removing someone's role
@@ -13,7 +13,7 @@ const SESSION_COOKIE = "tm_session";
 const STATE_COOKIE = "tm_oauth_state";
 const SESSION_TTL_HOURS = 12;
 const RECHECK_MS = 5 * 60 * 1000;
-const guildCache = new Map(); // token hash -> { guilds, checkedAt }
+const guildCache = new Map(); // token hash -> { guilds, checkedAt, version }
 
 const sha256 = text => crypto.createHash("sha256").update(text).digest("hex");
 
@@ -89,9 +89,9 @@ export function createAuth({ client, panelUrl, clientId, clientSecret }) {
         if (result.error) return renderMessage(res, 400, "Login failed", result.error);
         const { user } = result;
 
-        const guilds = await managedGuildsFor(client, user.id);
+        const guilds = await panelGuildsFor(client, user.id);
         if (!guilds.length) {
-            return renderMessage(res, 403, "No access", "Your Discord account doesn't have the bot manager role in any server. Ask a server admin to give you the role set with /botmanager role.");
+            return renderMessage(res, 403, "No access", "Your Discord account doesn't have panel access in any server. Ask the server's panel master to add you as staff (or an admin to give you the bot manager role).");
         }
 
         const token = crypto.randomBytes(32).toString("hex");
@@ -100,7 +100,7 @@ export function createAuth({ client, panelUrl, clientId, clientSecret }) {
             INSERT INTO panel_sessions (token_hash, user_id, username, avatar, expires_at)
             VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ${SESSION_TTL_HOURS} HOUR))
         `, [hash, user.id, (user.global_name || user.username).slice(0, 100), user.avatar]);
-        guildCache.set(hash, { guilds, checkedAt: Date.now() });
+        guildCache.set(hash, { guilds, checkedAt: Date.now(), version: accessVersion() });
         res.append("Set-Cookie", cookie(SESSION_COOKIE, token, { maxAge: SESSION_TTL_HOURS * 3600, secure }));
         res.redirect("/");
     }
@@ -126,14 +126,14 @@ export function createAuth({ client, panelUrl, clientId, clientSecret }) {
             if (!session) return res.redirect("/login");
 
             let cached = guildCache.get(hash);
-            if (!cached || Date.now() - cached.checkedAt > RECHECK_MS) {
-                const guilds = await managedGuildsFor(client, session.user_id);
+            if (!cached || Date.now() - cached.checkedAt > RECHECK_MS || cached.version !== accessVersion()) {
+                const guilds = await panelGuildsFor(client, session.user_id);
                 if (!guilds.length) {
                     await q(null, "DELETE FROM panel_sessions WHERE token_hash = ?", [hash]);
                     guildCache.delete(hash);
                     return res.redirect("/login?removed=1");
                 }
-                cached = { guilds, checkedAt: Date.now() };
+                cached = { guilds, checkedAt: Date.now(), version: accessVersion() };
                 guildCache.set(hash, cached);
             }
             req.user = { id: session.user_id, name: session.username, avatar: session.avatar };

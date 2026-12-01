@@ -1,7 +1,9 @@
 import { q } from "./tournament/db.js";
+import { isDeveloper } from "./panelAccess.js";
 
-// The bot manager role: members with it can log in to the web panel and run the
-// tournament admin commands. Set per server with /botmanager role.
+// The bot manager role, set per server with /botmanager role. Until a server has a
+// master (see panelAccess.js) its members get full panel access; tournament admin
+// commands are open to anyone with panel access to the server.
 
 export async function getManagerRoleId(guildId) {
     const rows = await q(null, "SELECT role_id FROM bot_manager_settings WHERE guild_id = ?", [guildId]);
@@ -18,22 +20,10 @@ export async function setManagerRoleId(guildId, roleId) {
 // For slash commands: `member` is the interaction's GuildMember.
 export async function isBotManager(member) {
     if (!member?.guild) return false;
-    const roleId = await getManagerRoleId(member.guild.id);
-    return Boolean(roleId && member.roles.cache.has(roleId));
-}
-
-// For the panel: looks the user up fresh (force) so a removed role takes effect.
-// Returns the guilds (id, name, icon) where the user currently holds the manager role.
-export async function managedGuildsFor(client, userId) {
-    const rows = await q(null, "SELECT guild_id, role_id FROM bot_manager_settings WHERE role_id IS NOT NULL");
-    const guilds = [];
-    for (const { guild_id: guildId, role_id: roleId } of rows) {
-        const guild = client.guilds.cache.get(guildId);
-        if (!guild) continue;
-        const member = await guild.members.fetch({ user: userId, force: true }).catch(() => null);
-        if (member?.roles.cache.has(roleId)) {
-            guilds.push({ id: guild.id, name: guild.name, icon: guild.iconURL({ size: 64 }) });
-        }
-    }
-    return guilds;
+    if (isDeveloper(member.id)) return true;
+    const [settings] = await q(null, "SELECT role_id, master_id FROM bot_manager_settings WHERE guild_id = ?", [member.guild.id]);
+    if (settings?.master_id === member.id) return true;
+    const [staff] = await q(null, "SELECT 1 AS yes FROM panel_staff WHERE guild_id = ? AND user_id = ?", [member.guild.id, member.id]);
+    if (staff) return true;
+    return Boolean(!settings?.master_id && settings?.role_id && member.roles.cache.has(settings.role_id));
 }

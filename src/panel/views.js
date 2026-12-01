@@ -73,7 +73,8 @@ function guildNav(guild, active) {
 ${navLink(base(guild), "trophy", "Tournaments", active === "tournaments")}
 ${navLink(`${base(guild)}/bans`, "prohibit", "Ban list", active === "bans")}
 ${navLink(`${base(guild)}/sheets`, "squares-four", "Results sheets", active === "sheets")}
-${navLink(`${base(guild)}/settings`, "gear-six", "Settings", active === "settings")}`;
+${navLink(`${base(guild)}/settings`, "gear-six", "Settings", active === "settings")}
+${navLink(`${base(guild)}/staff`, "crown", "Staff", active === "staff")}`;
 }
 
 // nav = { pending, requests } counts for the menu badges.
@@ -221,6 +222,43 @@ ${bans.length ? `<table><thead><tr><th>Player ID</th><th>Discord</th><th>Reason<
   <button class="danger">Ban</button>
 </form><p class="muted small">Fill in either or both IDs.</p></section></div>
 ${blocksSection(guild, blocks, names)}`,
+    });
+}
+
+// ---------- server: staff & permissions ----------
+
+export function staffPage({ user, guild, flash, staff, masterId, names, roleMembers, permissions }) {
+    const url = `${base(guild)}/staff`;
+    const name = id => h(names.get(id) ?? "member who left");
+    const boxes = (selected = []) => Object.entries(permissions).map(([key, label]) =>
+        `<label class="check"><input type="checkbox" name="perm_${key}" value="1"${selected.includes(key) ? " checked" : ""}> ${h(label)}</label>`).join("");
+    const listed = new Set([masterId, ...staff.map(s => s.user_id)]);
+    const waiting = roleMembers.filter(m => !listed.has(m.id));
+    const rows = staff.map(s => `<details class="card staff-row">
+  <summary><strong>${name(s.user_id)}</strong> <span class="muted small">${s.permissions.length ? s.permissions.map(p => h(p)).join(", ") : "view only"}</span></summary>
+  <form method="post" action="${url}/${h(s.user_id)}" class="stack">${boxes(s.permissions)}<div class="actions"><button class="small">Save</button></div></form>
+  <form method="post" action="${url}/${h(s.user_id)}/delete" data-confirm="Remove ${name(s.user_id)} from the panel?"><button class="small danger">Remove from staff</button></form>
+</details>`).join("");
+    return layout({
+        title: "Staff", user, guild, flash,
+        crumbs: [[guild.name, base(guild)], ["Staff"]],
+        nav: guildNav(guild, "staff"),
+        body: `<h1>Staff</h1>
+<p class="muted small">Choose who can use the panel for this server and what each person may do. Someone with nothing ticked can look but not change anything. Everyone can claim their own schedule slots.</p>
+<div class="split">
+<div class="grow">
+  <section class="card"><h2>Master</h2>
+    ${masterId ? `<p><strong>${name(masterId)}</strong> has every permission and manages this list.</p>`
+        : `<p class="flash err">No master yet. Until the server owner sets one with <code>/botmanager master</code>, everyone with the bot manager role has full access and this list isn't used.</p>`}
+    <p class="muted small">The master is changed with <code>/botmanager master</code> by the server owner or the current master. The bot's developer always has full access, to help with setup.</p></section>
+  ${rows || `<section class="card"><p class="muted">No staff added yet.</p></section>`}
+</div>
+<aside class="side wide-side">
+  <section class="card"><h2>Add staff</h2>
+    <form method="post" action="${url}" class="stack"><label>Member<input name="member" placeholder="Username or user ID" required></label>${boxes([])}<button class="primary">Add</button></form></section>
+  ${masterId && waiting.length ? `<section class="card"><h2>Bot manager role, no access</h2><p class="muted small">These members have the bot manager role but aren't on the staff list, so they can't use the panel. Add them with the permissions they need.</p>
+    <ul class="plain">${waiting.map(m => `<li>@${h(m.displayName)} <span class="muted small">${h(m.user.username)}</span></li>`).join("")}</ul></section>` : ""}
+</aside></div>`,
     });
 }
 

@@ -195,10 +195,12 @@ export async function claimSlot(t, slotId, userId) {
     return { role: ROLES[slot.role], day: await dayName(slot.day_id) };
 }
 
-// Frees a claimed slot. Returns { role, day, userId } for the log.
-export async function releaseSlot(t, slotId) {
+// Frees a claimed slot. Returns { role, day, userId } for the log. Without
+// mayReleaseOthers, only the person on the slot (actorId) can leave it.
+export async function releaseSlot(t, slotId, { actorId = null, mayReleaseOthers = true } = {}) {
     const slot = await owned("tournament_schedule_slots", t, slotId);
     if (!slot.user_id) throw new TournamentError("That slot is already open.");
+    if (!mayReleaseOthers && slot.user_id !== actorId) throw new TournamentError("You can only leave your own slots.");
     await q(null, "UPDATE tournament_schedule_slots SET user_id = NULL, claimed_at = NULL WHERE id = ?", [slot.id]);
     changed(t);
     return { role: ROLES[slot.role], day: await dayName(slot.day_id), userId: slot.user_id };
