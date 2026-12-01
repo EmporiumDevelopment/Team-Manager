@@ -61,14 +61,23 @@ export async function postSignupMessage(client, t, channelId) {
 
 // ---------- rules / information embeds ----------
 
-// The rules / information message. The information message also carries the schedule.
+// The rules / information / schedule message. Until the schedule has its own message
+// in a schedule channel, the information message carries it.
 async function tournamentMessagePayload(t, kind) {
+    if (kind === "schedule") {
+        const text = scheduleText(t, await getSchedule(t));
+        if (!text) throw new PostError("The schedule is empty: add a stage first.");
+        const embed = new EmbedBuilder().setColor(COLOUR).setTitle(`📅 Schedule · ${t.name}`.slice(0, 256)).setDescription(text);
+        if (t.schedule_image_url) embed.setImage(t.schedule_image_url);
+        if (t.schedule_footer) embed.setFooter({ text: t.schedule_footer });
+        return { embeds: [embed] };
+    }
     const { label, emoji } = MESSAGE_KINDS[kind];
     const embeds = [new EmbedBuilder()
         .setColor(COLOUR)
         .setTitle(`${emoji} ${label} · ${t.name}`.slice(0, 256))
         .setDescription(messageText(t, kind))];
-    if (kind === "info") {
+    if (kind === "info" && !t.schedule_message_id) {
         const text = scheduleText(t, await getSchedule(t));
         if (text) embeds.push(new EmbedBuilder().setColor(COLOUR).setTitle(`📅 Schedule · ${t.name}`.slice(0, 256)).setDescription(text));
     }
@@ -97,6 +106,13 @@ export async function postTournamentMessage(client, t, kind, channelId) {
     const message = await channel.send(payload);
     await setChannels(t.id, { [`${kind}_channel_id`]: channel.id, [`${kind}_message_id`]: message.id });
     return message;
+}
+
+// Takes the schedule message down; the information message carries the schedule again.
+export async function removeScheduleMessage(client, t) {
+    await deleteMessage(client, t.schedule_channel_id, t.schedule_message_id);
+    await setChannels(t.id, { schedule_message_id: null });
+    await refreshTournamentMessage(client, { ...t, schedule_message_id: null }, "info");
 }
 
 // After the text changes: update the posted message, if there is one.
@@ -136,6 +152,7 @@ export async function refreshSignupMessage(client, tournamentId, guildId) {
 export async function deleteTournamentMessages(client, t) {
     await deleteMessage(client, t.signup_channel_id, t.signup_message_id);
     await deleteMessage(client, t.vip_channel_id, t.vip_message_id);
+    await deleteMessage(client, t.schedule_channel_id, t.schedule_message_id);
     for (const stage of await getStructure(t.id)) {
         for (const group of stage.groups) await deleteMessage(client, t.results_channel_id, group.results_message_id);
     }
@@ -291,7 +308,9 @@ export function attachTournamentDiscord(client) {
     tournamentEvents.on("schedule", ({ tournament }) => {
         debounce(`schedule:${tournament.id}`, async () => {
             const fresh = await getTournament(tournament.id, tournament.guild_id);
-            if (fresh) await refreshTournamentMessage(client, fresh, "info");
+            if (!fresh) return;
+            await refreshTournamentMessage(client, fresh, "schedule");
+            await refreshTournamentMessage(client, fresh, "info");
         });
     });
 

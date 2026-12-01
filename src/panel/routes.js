@@ -20,7 +20,7 @@ import {
     addBan, blockApplicant, listApplicationBlocks, listBans, removeBan, unblockApplicant,
 } from "../services/tournament/bans.js";
 import {
-    PostError, deleteTournamentMessages, postSignupMessage, postTournamentMessage, refreshSignupMessage, refreshTournamentMessage, republishAll,
+    PostError, deleteTournamentMessages, removeScheduleMessage, postSignupMessage, postTournamentMessage, refreshSignupMessage, refreshTournamentMessage, republishAll,
 } from "../tournament/discord.js";
 import { sendTournamentLog } from "../tournament/log.js";
 import { buildStageSpaces, deleteAllSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
@@ -357,6 +357,7 @@ export function guildRouter(client) {
     tournament.get("/", async (req, res) => {
         res.send(views.overviewPage({
             ctx: req.ctx, t: req.t, counts: req.counts, requestCount: req.requests.length, logChannelId: await getTournamentLogChannel(req.guild.id),
+            schedule: await Schedule.scheduleProgress(req.t),
         }));
     });
 
@@ -448,19 +449,50 @@ export function guildRouter(client) {
 
     const calBack = (req, res, next) => { req.backPath = "/calendar"; next(); };
 
+    // /calendar: view or edit; /calendar/<mode>: pick a stage; /calendar/<mode>/<id>: that stage.
     tournament.get("/calendar", async (req, res) => {
         const schedule = await Schedule.getSchedule(req.t);
-        const names = await memberNames(req.guild, schedule.flatMap(s => s.days.flatMap(d => d.slots.map(x => x.user_id))));
-        res.send(views.schedulePage({ ctx: req.ctx, t: req.t, schedule, names, me: req.user.id }));
+        res.send(views.scheduleHomePage({ ctx: req.ctx, t: req.t, schedule, me: req.user.id, canEdit: can(req.access, "schedule") }));
+    });
+    const scheduleMode = (req, res, next) => (["view", "edit"].includes(req.params.mode) ? next() : next("route"));
+    tournament.get("/calendar/:mode", scheduleMode, async (req, res) => {
+        if (req.params.mode === "edit" && !can(req.access, "schedule")) return res.redirect(`${req.baseUrl}/calendar/view`);
+        const schedule = await Schedule.getSchedule(req.t);
+        res.send(views.scheduleStagesPage({ ctx: req.ctx, t: req.t, schedule, me: req.user.id, mode: req.params.mode, channels: textChannels(req.guild) }));
+    });
+    tournament.get("/calendar/:mode/:sectionId", scheduleMode, async (req, res) => {
+        const canEdit = can(req.access, "schedule");
+        const mode = req.params.mode === "edit" && canEdit ? "edit" : "view";
+        const schedule = await Schedule.getSchedule(req.t);
+        const section = schedule.find(s => s.id === Number(req.params.sectionId));
+        if (!section) return res.redirect(withMessage(`${req.baseUrl}/calendar/${mode}`, "err", "That stage is no longer on the schedule."));
+        const names = await memberNames(req.guild, section.days.flatMap(d => d.slots.map(x => x.user_id)));
+        const page = mode === "edit" ? views.scheduleEditPage : views.scheduleViewPage;
+        res.send(page({ ctx: req.ctx, t: req.t, schedule, section, names, me: req.user.id, canEdit }));
     });
     tournament.post("/calendar/rebuild", calBack, action(async req => {
         await Schedule.rebuildSchedule(req.t);
         log(req, `📅 Schedule for **${req.t.name}** rebuilt from its settings`);
-        return { ok: "Schedule planned again from the settings." };
+        return { ok: "Schedule planned again from the settings.", redirect: `${req.baseUrl}/calendar/edit` };
     }));
     tournament.post("/calendar/options", calBack, action(async req => {
-        await Schedule.setScheduleOptions(req.t, { note: req.body.note, showStaff: req.body.show_staff === "1" });
+        await Schedule.setScheduleOptions(req.t, { note: req.body.note, showStaff: req.body.show_staff === "1", imageUrl: req.body.image_url, footer: req.body.footer });
         return { ok: "Saved." };
+    }));
+    tournament.post("/calendar/post", calBack, action(async req => {
+        const channelId = String(req.body.channel_id ?? "");
+        if (!textChannels(req.guild).some(c => c.id === channelId)) throw new TournamentError("Pick a channel to post in.");
+        const updating = req.t.schedule_message_id && req.t.schedule_channel_id === channelId;
+        await postTournamentMessage(client, req.t, "schedule", channelId);
+        // The information message stops carrying the schedule once it has its own message.
+        await refreshTournamentMessage(client, await requireTournament(req.t.id, req.guild.id), "info").catch(() => {});
+        log(req, `📅 Schedule for **${req.t.name}** ${updating ? "updated" : "posted"} in <#${channelId}>`);
+        return { ok: updating ? "Schedule message updated." : "Schedule posted. It updates by itself when you change the schedule." };
+    }));
+    tournament.post("/calendar/unpost", calBack, action(async req => {
+        await removeScheduleMessage(client, req.t);
+        log(req, `📅 Schedule message for **${req.t.name}** removed`);
+        return { ok: "Schedule message removed." };
     }));
     tournament.post("/calendar/dates", calBack, action(async req => {
         let first;
@@ -469,16 +501,22 @@ export function guildRouter(client) {
         return { ok: `Dated ${count} match day${count === 1 ? "" : "s"}.` };
     }));
     tournament.post("/calendar/sections", calBack, action(async req => {
-        await Schedule.addSection(req.t, req.body.name);
-        return { ok: "Section added." };
+        const id = await Schedule.addSection(req.t, req.body.name);
+        return { ok: "Stage added.", redirect: `${req.baseUrl}/calendar/edit/${id}` };
     }));
     tournament.post("/calendar/sections/:id", calBack, action(async req => {
         await Schedule.updateSection(req.t, req.params.id, { name: req.body.name, lines: req.body.lines, live: req.body.live === "1" });
-        return { ok: "Section saved." };
+        return { ok: "Stage saved." };
     }));
     tournament.post("/calendar/sections/:id/delete", calBack, action(async req => {
         await Schedule.deleteSection(req.t, req.params.id);
-        return { ok: "Section removed." };
+        return { ok: "Stage removed.", redirect: `${req.baseUrl}/calendar/edit` };
+    }));
+    tournament.post("/calendar/sections/:id/dates", calBack, action(async req => {
+        let first;
+        try { first = fromInput(req.body.first); } catch (error) { throw new TournamentError(error.message); }
+        const count = await Schedule.fillSectionDates(req.t, req.params.id, first, Number(req.body.every ?? 1));
+        return { ok: `Dated ${count} match day${count === 1 ? "" : "s"}.` };
     }));
     tournament.post("/calendar/sections/:id/days", calBack, action(async req => {
         await Schedule.addDay(req.t, req.params.id);

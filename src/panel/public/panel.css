@@ -372,6 +372,8 @@ input[type="color"] { height: 2.4rem; padding: .2rem; }
 .inline-form.tight { margin-top: 0; flex-wrap: nowrap; }
 
 /* schedule */
+.choice-card { display: flex; flex-direction: column; gap: .35rem; padding: 1rem 1.1rem; text-decoration: none; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); transition: border-color .15s; }
+.choice-card:hover { border-color: var(--line-strong); text-decoration: none; }
 .schedule-days { margin-top: 8px; }
 .schedule-day { border-top: 1px solid var(--line); padding: 14px 0; display: grid; gap: 10px; }
 .schedule-day .day-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

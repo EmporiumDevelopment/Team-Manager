@@ -356,6 +356,11 @@ const COLUMNS = [
     ["tournaments", "vip_role_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "vip_note", "TEXT DEFAULT NULL"],
     ["tournaments", "schedule_show_staff", "TINYINT NOT NULL DEFAULT 0"],
+    // The schedule's own message in a schedule channel, with an optional banner and footer.
+    ["tournaments", "schedule_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "schedule_message_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "schedule_image_url", "VARCHAR(500) DEFAULT NULL"],
+    ["tournaments", "schedule_footer", "VARCHAR(100) DEFAULT NULL"],
     // Styled group spaces: results + room-id channels and "-----" divider channels.
     ["tournament_groups", "results_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournament_groups", "room_channel_id", "VARCHAR(30) DEFAULT NULL"],

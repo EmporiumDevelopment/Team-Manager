@@ -90,9 +90,11 @@ async function owned(table, t, id) {
     return row;
 }
 
-export async function setScheduleOptions(t, { note, showStaff }) {
-    await q(null, "UPDATE tournaments SET schedule_note = ?, schedule_show_staff = ? WHERE id = ?",
-        [cleanText(note, 200, "The note") || null, showStaff ? 1 : 0, t.id]);
+export async function setScheduleOptions(t, { note, showStaff, imageUrl, footer }) {
+    const image = cleanText(imageUrl, 500, "The banner link");
+    if (image && !/^https:\/\/\S+$/i.test(image)) throw new TournamentError("The banner must be an https:// image link.");
+    await q(null, "UPDATE tournaments SET schedule_note = ?, schedule_show_staff = ?, schedule_image_url = ?, schedule_footer = ? WHERE id = ?",
+        [cleanText(note, 200, "The note") || null, showStaff ? 1 : 0, image || null, cleanText(footer, 100, "The footer") || null, t.id]);
     changed(t);
 }
 
@@ -100,11 +102,13 @@ export async function addSection(t, name) {
     const clean = cleanText(name, 60, "The name");
     if (!clean) throw new TournamentError("Give the section a name, e.g. Quarter finals.");
     const [{ next }] = await q(null, "SELECT COALESCE(MAX(position), -1) + 1 AS next FROM tournament_schedule_sections WHERE tournament_id = ?", [t.id]);
-    await withTransaction(async conn => {
+    const id = await withTransaction(async conn => {
         const section = await q(conn, "INSERT INTO tournament_schedule_sections (tournament_id, position, name, info_lines, live) VALUES (?, ?, ?, '', 0)", [t.id, next, clean]);
         await insertDay(conn, t.id, section.insertId, 0);
+        return section.insertId;
     });
     changed(t);
+    return id;
 }
 
 export async function updateSection(t, sectionId, { name, lines, live }) {
@@ -159,6 +163,28 @@ export async function fillDates(t, firstStartsAt) {
     }
     changed(t);
     return n;
+}
+
+// Dates one stage: its match days in order from the first, `everyDays` apart, all at
+// the same time (e.g. a group stage played one group a day over five days).
+export async function fillSectionDates(t, sectionId, firstStartsAt, everyDays = 1) {
+    const section = await owned("tournament_schedule_sections", t, sectionId);
+    if (!firstStartsAt) throw new TournamentError("Pick the date and time of the stage's first match day.");
+    const gap = Number(everyDays);
+    if (!Number.isInteger(gap) || gap < 0 || gap > 14) throw new TournamentError("Days between match days must be 0 to 14.");
+    const first = DateTime.fromMillis(Number(firstStartsAt), { zone: ZONE });
+    const days = await q(null, "SELECT id FROM tournament_schedule_days WHERE section_id = ? ORDER BY position, id", [section.id]);
+    for (const [i, day] of days.entries()) {
+        await q(null, "UPDATE tournament_schedule_days SET starts_at = ? WHERE id = ?", [first.plus({ days: i * gap }).toMillis(), day.id]);
+    }
+    changed(t);
+    return days.length;
+}
+
+// Setup progress for the overview checklist: every stage has match days and every day a date.
+export async function scheduleProgress(t) {
+    const [row] = await q(null, "SELECT COUNT(*) AS days, SUM(starts_at IS NULL) AS undated FROM tournament_schedule_days WHERE tournament_id = ?", [t.id]);
+    return { days: Number(row.days), undated: Number(row.undated ?? 0) };
 }
 
 // ---------- staff slots ----------
@@ -227,8 +253,18 @@ export function scheduleText(t, sections) {
     const out = [];
     for (const section of sections) {
         out.push(`__**${section.name.toUpperCase()}**__`);
+        let labels = [];
         section.days.forEach((day, i) => {
             const when = day.starts_at ? `**${formatDay(day.starts_at)}** · <t:${Math.floor(Number(day.starts_at) / 1000)}:t>` : `**Day ${i + 1}**`;
+            // Lobbies on the same night share a line: "A and B **Sunday 15.3**".
+            const prev = section.days[i - 1];
+            if (!t.schedule_show_staff && day.starts_at && Number(prev?.starts_at) === Number(day.starts_at)) {
+                labels.push(day.label || "lobby");
+                const names = labels.length > 2 ? `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}` : labels.join(" and ");
+                out[out.length - 1] = `${names} ${when}`;
+                return;
+            }
+            labels = [day.label || "lobby"];
             out.push(`${day.label ? `${day.label} ` : ""}${when}`);
             if (t.schedule_show_staff) {
                 const staff = Object.keys(ROLES).map(role => {
