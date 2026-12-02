@@ -70,7 +70,7 @@ document.addEventListener("submit", async event => {
     button.textContent = "Uploading…";
     try {
         const kind = form.querySelector("select[name=kind]")?.value ?? "results";
-        const response = await fetch(`${form.action}?name=${encodeURIComponent(name)}&kind=${encodeURIComponent(kind)}`, { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
+        const response = await fetch(`${form.getAttribute("action")}?name=${encodeURIComponent(name)}&kind=${encodeURIComponent(kind)}`, { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
         const data = await response.json();
         if (data.redirect) window.location.href = data.redirect;
         else toast(data.error || "Upload failed.", "err");
@@ -252,8 +252,8 @@ async function refreshAfter(form) {
 
 document.addEventListener("submit", async event => {
     const form = event.target;
-    if (event.defaultPrevented || form.method.toLowerCase() !== "post" || form.matches("[data-upload], [data-native]")) return;
-    const target = new URL(form.action, window.location.href);
+    if (event.defaultPrevented || (form.getAttribute("method") ?? "get").toLowerCase() !== "post" || form.matches("[data-upload], [data-native]")) return;
+    const target = new URL(form.getAttribute("action") ?? "", window.location.href);
     if (target.origin !== window.location.origin || !target.pathname.startsWith("/g/")) return;
     event.preventDefault();
     const data = new FormData(form);
