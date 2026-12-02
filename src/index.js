@@ -22,6 +22,7 @@ import { isCaptainTransferInteraction, handleCaptainTransferInteraction } from '
 import { isVipInteraction, handleVipInteraction } from './tournament/vipTickets.js';
 import { isResultSubmitInteraction, handleResultSubmitInteraction } from './tournament/resultSubmit.js';
 import { attachPicks, isPickInteraction, handlePickInteraction } from './tournament/picks.js';
+import { isGroupListInteraction, handleGroupListInteraction } from './tournament/groupSpaces.js';
 import { startPanel } from './panel/server.js';
 import { revokeUserSessions } from './panel/auth.js';
 import { getManagerRoleId } from './services/botManager.js';
@@ -155,6 +156,16 @@ client.on(Events.InteractionCreate, async interaction => {
         } catch (error) {
             console.error("Error handling check-in:", error);
             return safeReply(interaction, "Something went wrong checking in. The error has been logged.");
+        }
+    }
+
+    // The groups announcement: page through the groups (privately, starting on your own)
+    if (interaction.isButton() && isGroupListInteraction(interaction.customId)) {
+        try {
+            return await handleGroupListInteraction(interaction);
+        } catch (error) {
+            console.error("Error showing the groups:", error);
+            return safeReply(interaction, "Something went wrong showing the groups. The error has been logged.");
         }
     }
 
