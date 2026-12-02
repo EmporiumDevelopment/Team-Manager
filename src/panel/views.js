@@ -12,6 +12,7 @@ import { PENALTY_KINDS, PENALTY_PRESETS, penaltyLabel } from "../services/tourna
 import { MAPS, MAX_ROTATION, mapRotation } from "../services/tournament/matchday.js";
 import { MAX_PRIZE_PLACES, ordinal, prizeExtras, prizePlaces } from "../services/tournament/prizes.js";
 import { ROUND_LABELS } from "../services/tournament/picks.js";
+import { rate } from "../services/tournament/stats.js";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -45,27 +46,38 @@ const badge = (text, kind) => `<span class="badge badge-${h(kind)}">${h(text)}</
 const count = n => (n ? `<span class="count">${h(n)}</span>` : "");
 
 // width: "narrow" for form pages, "wide" for tables; either way the page is centred.
+// With a side menu the page is a sidebar (brand, menu, you) beside a slim top bar with
+// the breadcrumb and the page itself; without one (login, server list) just a top bar.
 function layout({ title, user, guild, crumbs = [], flash = {}, body, nav, width = "wide" }) {
     const avatar = user?.avatar ? `https://cdn.discordapp.com/avatars/${h(user.id)}/${h(user.avatar)}.png?size=64` : null;
-    const trail = [`<a href="/">Panel</a>`, ...crumbs.map(([label, href]) => (href ? `<a href="${h(href)}">${h(label)}</a>` : `<span>${h(label)}</span>`))].join(" › ");
-    const content = `${user ? `<nav class="crumbs">${trail}</nav>` : ""}
-  ${flash.ok ? `<div class="flash ok">${h(flash.ok)}</div>` : ""}
-  ${flash.err ? `<div class="flash err">${h(flash.err)}</div>` : ""}
-  ${body}`;
-    return `<!doctype html>
+    const trail = [`<a href="/">Panel</a>`, ...crumbs.map(([label, href]) => (href ? `<a href="${h(href)}">${h(label)}</a>` : `<span>${h(label)}</span>`))].join(`<span class="sep">/</span>`);
+    const flashes = `${flash.ok ? `<div class="flash ok">${h(flash.ok)}</div>` : ""}${flash.err ? `<div class="flash err">${h(flash.err)}</div>` : ""}`;
+    const brand = `<a class="brand" href="/"><span class="brand-tile">${icon("trophy")}</span><span class="brand-text"><span class="wordmark">Team Manager</span><span class="brand-guild">${guild ? h(guild.name) : "Tournament panel"}</span></span></a>`;
+    const me = user ? `<div class="me">${avatar ? `<img src="${avatar}" alt="">` : `<span class="avatar">${h(String(user.name ?? "?").slice(0, 1).toUpperCase())}</span>`}
+    <span class="me-text"><span class="me-name">${h(user.name)}</span><span class="me-role">Panel staff</span></span>
+    <form method="post" action="/logout"><button class="link" title="Log out" aria-label="Log out">${icon("sign-out")}</button></form></div>` : "";
+    const head = `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${h(title)} · Team Manager</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="${ASSETS.css}">
 <script src="${ASSETS.js}" defer></script>
-</head><body>
-<header class="top">
-  <a class="brand" href="/">${icon("trophy", "icon brand-mark")}<span class="wordmark">Team Manager</span>${guild ? `<span class="brand-guild">${h(guild.name)}</span>` : ""}</a>
-  ${user ? `<div class="me">${avatar ? `<img src="${avatar}" alt="">` : ""}<span>${h(user.name)}</span>
-    <form method="post" action="/logout"><button class="link" title="Log out">${icon("sign-out")}<span>Log out</span></button></form></div>` : ""}
-</header>
-${nav ? `<div class="with-nav"><aside class="sidenav">${nav}</aside><main><div class="page page-${h(width)}">${content}</div></main></div>` : `<main>${content}</main>`}
+</head><body>`;
+    if (!nav) {
+        return `${head}
+<header class="top top-plain">${brand}${me}</header>
+<main>${user ? `<nav class="crumbs">${trail}</nav>` : ""}${flashes}${body}</main>
+</body></html>`;
+    }
+    return `${head}
+<div class="shell">
+<aside class="sidebar">${brand}<nav class="sidenav">${nav}</nav>${me}</aside>
+<div class="main-col">
+<header class="top"><nav class="crumbs">${trail}</nav></header>
+<main><div class="page page-${h(width)}">${flashes}${body}</div></main>
+</div>
+</div>
 </body></html>`;
 }
 
@@ -73,31 +85,37 @@ function navLink(href, iconName, label, active, extra = "") {
     return `<a href="${h(href)}" class="${active ? "active" : ""}">${icon(iconName)}<span class="label">${label}</span>${extra}</a>`;
 }
 
+function navGroup(label, links) {
+    return `<div class="nav-group"><div class="nav-label">${h(label)}</div>${links}</div>`;
+}
+
 function guildNav(guild, active) {
-    return `<div class="nav-title">${h(guild.name)}</div>
-${navLink(base(guild), "trophy", "Tournaments", active === "tournaments")}
-${navLink(`${base(guild)}/bans`, "prohibit", "Ban list", active === "bans")}
-${navLink(`${base(guild)}/sheets`, "squares-four", "Results sheets", active === "sheets")}
-${navLink(`${base(guild)}/settings`, "gear-six", "Settings", active === "settings")}
-${navLink(`${base(guild)}/activity`, "clock-counter-clockwise", "Staff activity", active === "activity")}
-${navLink(`${base(guild)}/staff`, "crown", "Staff", active === "staff")}`;
+    const url = base(guild);
+    return `${navGroup("Server", navLink(url, "trophy", "Tournaments", active === "tournaments")
+        + navLink(`${url}/stats`, "chart-bar", "Statistics", active === "stats"))}
+${navGroup("People", navLink(`${url}/bans`, "prohibit", "Ban list", active === "bans")
+        + navLink(`${url}/staff`, "crown", "Staff", active === "staff")
+        + navLink(`${url}/activity`, "clock-counter-clockwise", "Staff activity", active === "activity"))}
+${navGroup("Setup", navLink(`${url}/sheets`, "squares-four", "Results sheets", active === "sheets")
+        + navLink(`${url}/settings`, "gear-six", "Settings", active === "settings"))}`;
 }
 
 // nav = { pending, requests } counts for the menu badges.
 function tournamentNav(guild, t, active, nav = {}) {
     const url = base(guild, t);
     return `<a class="nav-back" href="${base(guild)}">${icon("arrow-left")}<span>All tournaments</span></a>
-<div class="nav-title">${h(t.name)}<div>${badge(STATUS_LABELS[t.status], t.status)}${t.test_mode ? ` ${badge("Test", "wait")}` : ""}</div></div>
-${navLink(url, "squares-four", "Overview", active === "overview")}
-${navLink(`${url}/teams`, "users-three", "Registrations", active === "teams", count(nav.pending))}
-${navLink(`${url}/requests`, "pencil-simple-line", "Roster changes", active === "requests", count(nav.requests))}
-${navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups", count(nav.submissions))}
-${navLink(`${url}/calendar`, "calendar-blank", "Schedule", active === "calendar")}
-${navLink(`${url}/vip`, "star", "VIP slots", active === "vip")}
-${navLink(`${url}/messages`, "chat-circle-text", "Discord messages", active === "messages")}
-${navLink(`${url}/settings`, "gear-six", "Settings", active === "settings")}
-${navLink(`${base(guild)}/activity?t=${t.id}`, "clock-counter-clockwise", "Staff activity", active === "activity")}
-${t.test_mode ? navLink(`${url}/test`, "list-checks", "Test tools", active === "test") : ""}`;
+<div class="nav-title"><span class="nav-title-name">${h(t.name)}</span><div>${badge(STATUS_LABELS[t.status], t.status)}${t.test_mode ? ` ${badge("Test", "wait")}` : ""}</div></div>
+${navGroup("Tournament", navLink(url, "squares-four", "Overview", active === "overview")
+        + navLink(`${url}/teams`, "users-three", "Registrations", active === "teams", count(nav.pending))
+        + navLink(`${url}/requests`, "pencil-simple-line", "Roster changes", active === "requests", count(nav.requests))
+        + navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups", count(nav.submissions)))}
+${navGroup("Planning", navLink(`${url}/calendar`, "calendar-blank", "Schedule", active === "calendar")
+        + navLink(`${url}/vip`, "star", "VIP slots", active === "vip")
+        + navLink(`${url}/messages`, "chat-circle-text", "Discord messages", active === "messages"))}
+${navGroup("Insights", navLink(`${url}/stats`, "chart-bar", "Statistics", active === "stats")
+        + navLink(`${base(guild)}/activity?t=${t.id}`, "clock-counter-clockwise", "Staff activity", active === "activity"))}
+${navGroup("Setup", navLink(`${url}/settings`, "gear-six", "Settings", active === "settings")
+        + (t.test_mode ? navLink(`${url}/test`, "list-checks", "Test tools", active === "test") : ""))}`;
 }
 
 function tournamentLayout({ ctx, t, active, title, crumb, body, width }) {
@@ -135,6 +153,106 @@ function sections(list, { links = null } = {}) {
   <div class="section-head"><span class="section-icon">${icon(x.icon)}</span><div><h3>${h(x.title)}</h3>${x.desc ? `<p>${x.desc}</p>` : ""}</div></div>
   ${x.html}
 </section>`).join("\n")}`;
+}
+
+// ---------- figures & charts ----------
+// Server-rendered, no chart library. One series colour (the accent) unless two series
+// are compared; [data-tip] gives every mark a hover tooltip (panel.js).
+
+const fmtNum = n => (n == null ? "—" : Number(n).toLocaleString("en-GB"));
+const pct = x => (x == null ? "—" : `${Math.round(x * 100)}%`);
+const shortDay = day => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+
+function duration(ms) {
+    const hours = Math.round(ms / 3600000);
+    if (hours < 1) return "under an hour";
+    if (hours < 48) return `${hours} hour${hours === 1 ? "" : "s"}`;
+    return `${Math.round(hours / 24)} days`;
+}
+
+// A change against an earlier value: arrow, sign and percent (never colour alone).
+function deltaTag(change, { goodWhenUp = true, vs = "" } = {}) {
+    if (change == null || !Number.isFinite(change)) return "";
+    const flat = Math.abs(change) < 0.005;
+    const tone = flat ? "flat" : (change > 0) === goodWhenUp ? "good" : "bad";
+    const arrow = flat ? "" : `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="${change > 0 ? "M6 2.5 10 8H2z" : "M6 9.5 2 4h8z"}"/></svg>`;
+    return `<span class="delta delta-${tone}">${arrow}${change > 0 ? "+" : ""}${Math.round(change * 100)}%</span>${vs ? `<span>${h(vs)}</span>` : ""}`;
+}
+
+// A small trend line at the foot of a tile (single series, 2px line over a 10% wash).
+function sparkline(values) {
+    if (!values || values.length < 2) return "";
+    const max = Math.max(...values, 1);
+    const pts = values.map((v, i) => [(i / (values.length - 1)) * 100, 30 - (v / max) * 26]);
+    const line = pts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
+    return `<svg class="spark" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
+  <polygon points="0,32 ${line} 100,32" class="spark-fill"/><polyline points="${line}" class="spark-line" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+// A stat tile: label and icon, the number, a line under it, and an optional sparkline.
+function kpi({ label, value, sub = "", delta = "", icon: name = null, tone = "purple", href = null, spark = null }) {
+    const tag = href ? "a" : "div";
+    return `<${tag} class="kpi"${href ? ` href="${h(href)}"` : ""}>
+  <div class="kpi-head"><span class="kpi-label">${h(label)}</span>${name ? `<span class="kpi-icon tone-${tone}">${icon(name)}</span>` : ""}</div>
+  <div class="kpi-value">${value}</div>
+  ${delta || sub ? `<div class="kpi-sub">${delta}${sub ? `<span>${sub}</span>` : ""}</div>` : ""}
+  ${sparkline(spark)}
+</${tag}>`;
+}
+
+function kpis(tiles) {
+    return `<div class="kpis">${tiles.join("")}</div>`;
+}
+
+// Clean axis maximum: 1, 2, 2.5, 5 or 10 times a power of ten.
+function niceMax(value) {
+    if (value <= 4) return Math.max(1, Math.ceil(value));
+    const p = 10 ** Math.floor(Math.log10(value));
+    return [1, 2, 2.5, 5, 10].map(m => m * p).find(m => m >= value);
+}
+
+// Columns from one baseline. points: [{ label, tip, value }] or, stacked, { parts: [a, b] }.
+function columnChart(points, { height = 190, series = null } = {}) {
+    if (!points.length) return `<p class="muted small">Nothing to show yet.</p>`;
+    const total = p => (p.parts ? p.parts.reduce((n, v) => n + v, 0) : p.value);
+    const max = niceMax(Math.max(...points.map(total), 1));
+    const ticks = [max, max / 2, 0];
+    const every = Math.max(1, Math.ceil(points.length / 8));
+    const peak = points.reduce((best, p) => (total(p) > total(best) ? p : best), points[0]);
+    const legend = series ? `<div class="legend">${series.map((name, i) => `<span><i class="key s${i + 1}"></i>${h(name)}</span>`).join("")}</div>` : "";
+    const bar = p => {
+        if (!p.parts) return `<div class="bar s1" data-h="${((p.value / max) * 100).toFixed(2)}"></div>`;
+        return `<div class="stack" data-h="${((total(p) / max) * 100).toFixed(2)}">${p.parts.map((v, i) => (v ? `<div class="seg s${i + 1}" data-flex="${v}"></div>` : "")).reverse().join("")}</div>`;
+    };
+    return `${legend}<div class="colchart" data-chart-h="${height}" role="img" aria-label="${h(points.map(p => `${p.label}: ${total(p)}`).join(", "))}">
+  <div class="colchart-plot">
+    ${ticks.map(v => `<div class="tick${v ? "" : " base"}" data-bottom="${((v / max) * 100).toFixed(2)}"><span>${fmtNum(Math.round(v * 10) / 10)}</span></div>`).join("")}
+    <div class="cols">${points.map(p => `<div class="col" data-tip="${h(p.tip ?? `${p.label}: ${total(p)}`)}">
+      ${p === peak && total(p) ? `<span class="cap">${fmtNum(total(p))}</span>` : ""}${bar(p)}</div>`).join("")}</div>
+  </div>
+  <div class="cols xlabels">${points.map((p, i) => `<span>${i % every === 0 || i === points.length - 1 ? h(p.label) : ""}</span>`).join("")}</div>
+</div>`;
+}
+
+// Horizontal bars measured against the first row (e.g. sign-ups through to the final).
+function funnelChart(steps) {
+    const top = steps[0]?.value || 0;
+    return `<div class="funnel">${steps.map((step, i) => {
+        const share = top ? step.value / top : 0;
+        const prev = steps[i - 1];
+        const drop = prev && prev.value ? (step.value - prev.value) / prev.value : null;
+        return `<div class="funnel-row" data-tip="${h(`${step.label}: ${step.value}${top ? ` (${pct(share)} of sign-ups)` : ""}`)}">
+  <span class="funnel-label">${h(step.label)}${step.pending ? ` <span class="muted small">not drawn yet</span>` : ""}</span>
+  <div class="funnel-track"><div class="funnel-bar" data-w="${(share * 100).toFixed(1)}"></div></div>
+  <span class="funnel-num">${fmtNum(step.value)}</span>
+  <span class="funnel-pct">${i === 0 ? "" : drop != null && drop < 0 ? `${Math.round(drop * 100)}%` : pct(share)}</span>
+</div>`;
+    }).join("")}</div>`;
+}
+
+// Small labelled numbers in a grid.
+function facts(items) {
+    return `<div class="facts">${items.filter(Boolean).map(f => `<div class="fact"><span class="fact-label">${h(f.label)}</span><b>${f.value}</b>${f.hint ? `<span class="muted small">${f.hint}</span>` : ""}</div>`).join("")}</div>`;
 }
 
 // ---------- login / messages ----------
@@ -743,23 +861,23 @@ export function overviewPage({ ctx, t, counts, requestCount, logChannelId, sched
     const head = `<div class="row-between"><h1>${h(t.name)} ${badge(STATUS_LABELS[t.status], t.status)}</h1>${statusActions(ctx.guild, t)}</div>`;
     if (["completed", "cancelled"].includes(t.status)) {
         const body = `${head}
-<div class="stats">
-  <a href="${url}/teams?tab=accepted"><b>${counts.accepted}</b><span>teams played</span></a>
-  <a href="${url}/draw"><b>${h(final?.stage?.name ?? "—")}</b><span>final stage</span></a>
-  <a href="${base(ctx.guild)}/activity?t=${t.id}"><b>Log</b><span>staff activity</span></a>
-</div>
+${kpis([
+        kpi({ label: "Teams played", value: fmtNum(counts.accepted), icon: "users-three", href: `${url}/teams?tab=accepted` }),
+        kpi({ label: "Final stage", value: h(final?.stage?.name ?? "—"), icon: "trophy", tone: "amber", href: `${url}/draw` }),
+        kpi({ label: "Statistics", value: "View", icon: "chart-bar", tone: "teal", href: `${url}/stats`, sub: "how the tournament went" }),
+    ])}
 ${sections([{ id: "wrapup", title: "Wrap-up", icon: "trophy", desc: "The final standings, then announce the winners and archive the channels.", html: wrapUpCard(ctx, t, final) }])}`;
         return tournamentLayout({ ctx, t, active: "overview", title: "Overview", crumb: [], body, width: "narrow" });
     }
     const check = (done, label, href) => `<li class="${done ? "done" : ""}">${icon(done ? "check-circle" : "circle-dashed")}<a href="${href}">${h(label)}</a></li>`;
     const body = `${head}
-<div class="stats">
-  <a href="${url}/teams?tab=accepted"><b>${counts.accepted}</b>/${h(t.max_teams)}<span>accepted</span></a>
-  <a href="${url}/teams?tab=pending"><b>${counts.pending}</b><span>awaiting verification</span></a>
-  <a href="${url}/teams?tab=waitlisted"><b>${counts.waitlisted}</b><span>waitlisted</span></a>
-  <a href="${url}/teams?tab=accepted"><b>${counts.vipUsed}</b>/${h(t.vip_tickets)}<span>VIP tickets used</span></a>
-  <a href="${url}/requests"><b>${requestCount}</b><span>roster changes</span></a>
-</div>
+${kpis([
+        kpi({ label: "Accepted teams", value: `${fmtNum(counts.accepted)}<small>/${h(t.max_teams)}</small>`, icon: "users-three", href: `${url}/teams?tab=accepted`, sub: `${pct(rate(counts.accepted, t.max_teams))} of places filled` }),
+        kpi({ label: "Awaiting verification", value: fmtNum(counts.pending), icon: "check-circle", tone: "amber", href: `${url}/teams?tab=pending`, sub: counts.pending ? "need a review" : "all reviewed" }),
+        kpi({ label: "Waitlisted", value: fmtNum(counts.waitlisted), icon: "list-checks", tone: "blue", href: `${url}/teams?tab=waitlisted`, sub: "ready to move up" }),
+        kpi({ label: "VIP tickets used", value: `${fmtNum(counts.vipUsed)}<small>/${h(t.vip_tickets)}</small>`, icon: "star", tone: "teal", href: `${url}/vip` }),
+        kpi({ label: "Roster changes", value: fmtNum(requestCount), icon: "pencil-simple-line", tone: "purple", href: `${url}/requests`, sub: requestCount ? "waiting for review" : "none waiting" }),
+    ])}
 ${sections([
         { id: "next", title: "Next step", icon: "squares-four", desc: "What to do now.",
             html: `<section class="card"><p>${h(NEXT_STEPS[t.status])}</p>
@@ -1318,12 +1436,12 @@ export function checkinPage({ ctx, t, state, plan = new Map(), queue = [] }) {
     <form method="post" action="${url}/run" data-confirm="Remove every team that missed its deadline now (and pull in replacements)?"><button>Remove late teams now</button></form>
     ${status === "open" ? `<form method="post" action="${url}/close" data-confirm="Close check-in? Nobody else is removed automatically."><button class="danger">Close check-in</button></form>` : ""}
   </div></div>
-  <div class="stats">
-    <a><b>${counts.in}</b>/${counts.total}<span>checked in</span></a>
-    <a><b>${counts.waiting}</b><span>waiting</span></a>
-    <a><b>${counts.late}</b><span>missed</span></a>
-    <a><b>${waitlisted}</b><span>on the waitlist</span></a>
-  </div>
+  ${kpis([
+        kpi({ label: "Checked in", value: `${fmtNum(counts.in)}<small>/${counts.total}</small>`, icon: "check-circle", tone: "teal" }),
+        kpi({ label: "Waiting", value: fmtNum(counts.waiting), icon: "clock-counter-clockwise", tone: "amber" }),
+        kpi({ label: "Missed", value: fmtNum(counts.late), icon: "prohibit", tone: "red" }),
+        kpi({ label: "On the waitlist", value: fmtNum(waitlisted), icon: "list-checks", tone: "blue" }),
+    ])}
   <p class="muted small">Deadline ${h(formatTime(stage.checkin_deadline))} (${h(zoneLabel())}). Replacements get ${h(stage.checkin_replacement_minutes)} minutes. Automatic removal is <b>${stage.checkin_auto ? "on" : "off"}</b>${stage.stage_order === 1 ? "" : "; replacements from the waitlist only happen in the first stage"}.</p>
   <div class="inline-form">
     <form method="post" action="${url}/extend" class="inline-form"><input type="datetime-local" name="deadline" value="${h(toInput(stage.checkin_deadline))}" required><button>Change deadline</button></form>
@@ -1442,11 +1560,11 @@ export function testToolsPage({ ctx, t, counts, active, checkin, bots }) {
     const stageLink = active ? `${base(ctx.guild, t)}/stages/${active.id}` : null;
     const body = `<h1>Test tools</h1>
 <p class="muted small">This tournament is in test mode. Real people can register as normal; bot teams fill the rest. Bot teams are auto-verified and never get DMs, captain roles or group roles, so nobody real is pinged for them. Everything else (sign-up message, group channels, check-in messages, standings) runs for real so you can see it.</p>
-<div class="stats">
-  <a><b>${counts.accepted}</b>/${h(t.max_teams)}<span>accepted</span></a>
-  <a><b>${counts.waitlisted}</b><span>waitlisted</span></a>
-  <a><b>${bots}</b><span>bot teams</span></a>
-</div>
+${kpis([
+        kpi({ label: "Accepted", value: `${fmtNum(counts.accepted)}<small>/${h(t.max_teams)}</small>`, icon: "users-three" }),
+        kpi({ label: "Waitlisted", value: fmtNum(counts.waitlisted), icon: "list-checks", tone: "blue" }),
+        kpi({ label: "Bot teams", value: fmtNum(bots), icon: "squares-four", tone: "teal" }),
+    ])}
 ${sections([
         { id: "fill", title: "1. Fill the tournament", icon: "users-three", desc: "Bot teams take the free slots first; the rest go on the waitlist (so check-in can pull replacements).",
             html: `<section class="card">${beforeDraw ? `<form method="post" action="${url}/bots" class="inline-form">
@@ -1709,4 +1827,121 @@ ${sections([
         { id: "sheets", ...S.sheets, html: sheets },
     ])}`;
     return tournamentLayout({ ctx, t, active: "settings", title: "Settings", body, width: "narrow" });
+}
+
+// ---------- statistics ----------
+
+// One tournament: from sign-up to the final, where teams dropped out, and who played.
+export function statsPage({ ctx, t, stats: s }) {
+    const url = base(ctx.guild, t);
+    const step = key => s.funnel.find(f => f.key === key);
+    const placed = step("placed").value;
+    const firstStage = s.funnel.find(f => f.key.startsWith("stage"));
+    const played = firstStage && !firstStage.pending ? firstStage.value : null;
+    const showRate = s.checkin ? rate(s.checkin.checkedIn, s.checkin.expected) : null;
+    const returningRate = rate(s.players.returning, s.players.unique);
+    const tiles = kpis([
+        kpi({ label: "Teams signed up", value: fmtNum(s.teams), icon: "users-three", href: `${url}/teams`,
+            sub: `for ${t.max_teams} places`, spark: s.perDay.map(d => d.value) }),
+        kpi({ label: "Got a place", value: fmtNum(placed), icon: "check-circle", tone: "teal",
+            sub: s.teams ? `${pct(rate(placed, s.teams))} of sign-ups` : "no sign-ups yet" }),
+        kpi({ label: "Show-up rate", value: pct(showRate), icon: "clock-counter-clockwise", tone: "amber",
+            sub: s.checkin ? `${s.checkin.checkedIn} of ${s.checkin.expected} checked in` : "check-in not sent yet" }),
+        kpi({ label: "Players", value: fmtNum(s.players.unique), icon: "crown", tone: "blue",
+            sub: s.players.unique ? `${pct(returningRate)} played here before` : "no rosters yet" }),
+    ]);
+    const busiest = s.perDay.reduce((best, d) => (!best || d.value > best.value ? d : best), null);
+    const signups = `<section class="card chart-card">
+  <div class="chart-head"><div><h2>Sign-ups per day</h2><p class="muted small">Every team that registered, including ones later denied or withdrawn.</p></div></div>
+  ${columnChart(s.perDay.map(d => ({ label: shortDay(d.day), value: d.value, tip: `${shortDay(d.day)}: ${d.value} sign-up${d.value === 1 ? "" : "s"}` })))}
+  ${facts([
+        { label: "First sign-up", value: s.firstSignup ? h(formatTime(s.firstSignup)) : "—" },
+        { label: "Busiest day", value: busiest?.value ? `${h(shortDay(busiest.day))} · ${busiest.value}` : "—" },
+        { label: "Filled every place", value: s.fillTime != null ? `in ${h(duration(s.fillTime))}` : "not yet", hint: s.fillTime != null ? "from the first sign-up" : `${Math.max(0, t.max_teams - s.teams)} short of ${t.max_teams}` },
+    ])}
+</section>`;
+    const outcomes = s.outcomes.length ? `<section class="card"><div class="outcomes">${s.outcomes.map(o => `<div class="outcome" data-tip="${h(`${o.label}: ${o.value} (${pct(rate(o.value, s.teams))} of sign-ups)`)}">
+  <div class="row-between"><span><b>${h(o.label)}</b> <span class="muted small">${h(o.hint)}</span></span><span class="outcome-num">${fmtNum(o.value)} <span class="muted small">${pct(rate(o.value, s.teams))}</span></span></div>
+  <div class="meter"><div data-w="${(rate(o.value, s.teams) * 100).toFixed(1)}"></div></div></div>`).join("")}</div></section>`
+        : `<section class="card"><p class="muted">No team has dropped out.</p></section>`;
+    const body = `<div class="page-head"><div><h1>Statistics</h1><p class="muted">How ${h(t.name)} went, from sign-up to the final.${t.test_mode ? " Test mode: bot teams are counted." : ""}</p></div></div>
+${tiles}
+${sections([
+        { id: "funnel", title: "From sign-up to the final", icon: "tree-structure", desc: "How many teams made it through each step. The number on the right is the drop from the step before.",
+            html: `<section class="card">${funnelChart(s.funnel)}</section>` },
+        { id: "signups", title: "Sign-ups", icon: "calendar-blank", desc: "When teams registered.", html: signups },
+        { id: "dropped", title: "Where teams dropped out", icon: "prohibit", desc: "Teams that signed up but didn't play, by what happened to them.", html: outcomes },
+        { id: "more", title: "Players & games", icon: "trophy", desc: "Who took part and how the games went.",
+            html: `<section class="card">${facts([
+                { label: "Unique players", value: fmtNum(s.players.unique), hint: "by player ID" },
+                { label: "New players", value: fmtNum(s.players.unique - s.players.returning), hint: "first tournament here" },
+                { label: "Returning players", value: fmtNum(s.players.returning), hint: pct(returningRate) },
+                { label: "Linked to Discord", value: fmtNum(s.players.discord) },
+                { label: "Players per team", value: s.players.perTeam ? s.players.perTeam.toFixed(1) : "—" },
+                { label: "Games played", value: fmtNum(s.games.played) },
+                { label: "Kills", value: fmtNum(s.games.kills), hint: s.games.played ? `${(s.games.kills / s.games.played).toFixed(1)} per game` : "" },
+                { label: "VIP slots sold", value: fmtNum(s.vip) },
+                { label: "Roster changes", value: fmtNum(s.rosterChanges), hint: "approved" },
+                { label: "Moved up from the waitlist", value: fmtNum(s.waitlist.movedUp) },
+                played != null && placed ? { label: "Got a place but didn't play", value: fmtNum(Math.max(0, placed - played)) } : null,
+            ])}</section>` },
+    ])}`;
+    return tournamentLayout({ ctx, t, active: "stats", title: "Statistics", body });
+}
+
+// Every tournament in the server side by side, and whether interest is rising or fading.
+export function guildStatsPage({ user, guild, flash, stats }) {
+    const { rows, trend } = stats;
+    const recent = rows.slice(-12);
+    const label = r => (r.t.name.length > 14 ? `${r.t.name.slice(0, 13)}…` : r.t.name);
+    const latest = trend?.latest ?? rows.at(-1) ?? null;
+    const vs = trend ? `vs the ${trend.compared === 1 ? "one" : trend.compared} before` : "";
+    const returningRate = latest ? rate(latest.returning, latest.players) : null;
+    const shows = rows.map(r => r.showRate).filter(x => x != null);
+    const avgShow = shows.length ? shows.reduce((a, b) => a + b, 0) / shows.length : null;
+    const tiles = kpis([
+        kpi({ label: "Tournaments", value: fmtNum(rows.length), icon: "trophy", sub: "not counting test mode" }),
+        kpi({ label: "Latest sign-ups", value: latest ? fmtNum(latest.signups) : "—", icon: "users-three", tone: "teal",
+            delta: trend ? deltaTag(trend.signups, { vs }) : "", sub: trend ? "" : latest ? h(latest.t.name) : "", spark: recent.map(r => r.signups) }),
+        kpi({ label: "Latest players", value: latest ? fmtNum(latest.players) : "—", icon: "crown", tone: "blue",
+            delta: trend ? deltaTag(trend.players, { vs }) : "", spark: recent.map(r => r.players) }),
+        kpi({ label: "Returning players", value: pct(returningRate), icon: "clock-counter-clockwise", tone: "amber",
+            sub: avgShow != null ? `${pct(avgShow)} show-up rate on average` : "in the latest tournament" }),
+    ]);
+    const before = trend ? (trend.compared === 1 ? "the tournament before it" : `the ${trend.compared} tournaments before it`) : "";
+    const verdictText = !trend ? null : {
+        up: ["Interest is growing", `${h(trend.latest.t.name)} drew ${pct(Math.abs(trend.signups))} more sign-ups than ${before}.`],
+        down: ["Interest is dropping", `${h(trend.latest.t.name)} drew ${pct(Math.abs(trend.signups))} fewer sign-ups than ${before}. ${returningRate != null && returningRate < 0.4
+            ? "Few players came back, so it may help to ask past teams what would bring them back."
+            : "Most players still come back, so the drop is in new teams: promoting the next one more widely may help."}`],
+        steady: ["Interest is steady", `${h(trend.latest.t.name)} drew about as many sign-ups as ${before} (${trend.signups > 0 ? "+" : ""}${Math.round((trend.signups ?? 0) * 100)}%).`],
+    }[trend.direction];
+    const verdict = !trend ? `<section class="card verdict"><p class="muted">Run two tournaments to compare them here.</p></section>`
+        : `<section class="card verdict verdict-${trend.direction}"><span class="verdict-icon">${icon(trend.direction === "down" ? "prohibit" : trend.direction === "up" ? "chart-bar" : "check-circle")}</span>
+  <div><h2>${verdictText[0]}</h2><p class="muted">${verdictText[1]}</p></div></section>`;
+    const charts = rows.length ? `<div class="chart-pair">
+  <section class="card chart-card"><div class="chart-head"><div><h2>Teams signed up</h2><p class="muted small">Per tournament, oldest first.</p></div></div>
+    ${columnChart(recent.map(r => ({ label: label(r), value: r.signups, tip: `${r.t.name}: ${r.signups} sign-ups of ${r.t.max_teams} places` })))}</section>
+  <section class="card chart-card"><div class="chart-head"><div><h2>Players</h2><p class="muted small">New players against ones who played here before.</p></div></div>
+    ${columnChart(recent.map(r => ({ label: label(r), parts: [r.newPlayers, r.returning], tip: `${r.t.name}: ${r.newPlayers} new, ${r.returning} returning` })), { series: ["New", "Returning"] })}</section>
+</div>` : "";
+    const tableRows = [...rows].reverse().map(r => `<tr>
+  <td><a href="${base(guild, r.t)}/stats">${h(r.t.name)}</a></td>
+  <td class="muted nowrap">${fmtDate(r.t.created_at).split(",")[0]}</td>
+  <td>${badge(STATUS_LABELS[r.t.status], r.t.status)}</td>
+  <td class="num">${fmtNum(r.signups)}</td><td class="num">${pct(r.fill)}</td><td class="num">${fmtNum(r.placed)}</td>
+  <td class="num">${r.played == null ? "—" : fmtNum(r.played)}</td><td class="num">${pct(r.showRate)}</td>
+  <td class="num">${fmtNum(r.players)}</td><td class="num">${pct(rate(r.returning, r.players))}</td>
+</tr>`).join("");
+    const table = `<section class="card">${rows.length ? `<div class="scroll"><table class="compact"><thead><tr><th>Tournament</th><th>Created</th><th>Status</th>
+  <th class="num">Signed up</th><th class="num">Filled</th><th class="num">Got a place</th><th class="num">Played</th><th class="num">Showed up</th><th class="num">Players</th><th class="num">Returning</th></tr></thead>
+  <tbody>${tableRows}</tbody></table></div>` : `<p class="muted">No tournaments yet.</p>`}</section>`;
+    const body = `<div class="page-head"><div><h1>Statistics</h1><p class="muted">How this server's tournaments compare, so you can see whether interest is growing or fading.</p></div></div>
+${tiles}
+${verdict}
+${sections([
+        { id: "trend", title: "Over time", icon: "chart-bar", desc: "The last 12 tournaments. Hover a column for its numbers.", html: charts },
+        { id: "all", title: "Every tournament", icon: "list-checks", desc: "Newest first. Open one for its own statistics.", html: table },
+    ], { links: false })}`;
+    return layout({ title: "Statistics", user, guild, flash, crumbs: [[guild.name, base(guild)], ["Statistics"]], nav: guildNav(guild, "stats"), body });
 }

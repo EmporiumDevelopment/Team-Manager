@@ -52,6 +52,7 @@ import { recordActivity, listActivity, activityPeople } from "../services/panelA
 import { addPenalty, removePenalty, penaltyLabel } from "../services/tournament/penalties.js";
 import { getSubmissionImage, listSubmissions, pendingSubmissionCount, reviewSubmission } from "../services/tournament/submissions.js";
 import { setPrizes } from "../services/tournament/prizes.js";
+import { guildStats, tournamentStats } from "../services/tournament/stats.js";
 import { setMatchdaySettings } from "../services/tournament/matchday.js";
 import { announceWinners, archiveChannels, deleteTournamentChannels, finalStandings, reinstateOnDiscord } from "../tournament/finish.js";
 
@@ -92,9 +93,14 @@ function action(handler) {
                 }).catch(error => console.error("[panel] Couldn't record activity:", error.message));
             }
             if (res.headersSent) return;
+            // Sent in the background by panel.js: answer with the message, the page stays.
+            if (req.get("X-Panel-Fetch")) return res.json({ ok: result?.ok ?? "Saved.", redirect: result?.redirect ?? null });
             res.redirect(withMessage(result?.redirect ?? back, "ok", result?.ok ?? "Saved."));
         } catch (error) {
-            if (error instanceof TournamentError || error instanceof PostError) return res.redirect(withMessage(back, "err", error.message));
+            if (error instanceof TournamentError || error instanceof PostError) {
+                if (req.get("X-Panel-Fetch")) return res.status(400).json({ err: error.message });
+                return res.redirect(withMessage(back, "err", error.message));
+            }
             next(error);
         }
     };
@@ -237,6 +243,10 @@ export function guildRouter(client) {
     }));
 
     // Staff activity: every change made on the panel, newest first, filterable.
+    router.get("/stats", async (req, res) => {
+        res.send(views.guildStatsPage({ ...req.ctx, stats: await guildStats(req.guild.id) }));
+    });
+
     router.get("/activity", async (req, res) => {
         const filter = {
             tournamentId: Number(req.query.t) || null, userId: /^\d{15,25}$/.test(String(req.query.user ?? "")) ? String(req.query.user) : null,
@@ -459,6 +469,10 @@ export function guildRouter(client) {
 
     const vipBack = (req, res, next) => { req.backPath = "/vip"; next(); };
     const categories = guild => [...guild.channels.cache.values()].filter(c => c.type === ChannelType.GuildCategory).sort((a, b) => a.position - b.position);
+
+    tournament.get("/stats", async (req, res) => {
+        res.send(views.statsPage({ ctx: req.ctx, t: req.t, stats: await tournamentStats(req.t) }));
+    });
 
     tournament.get("/vip", async (req, res) => {
         const [stages, tickets] = await Promise.all([getVipStages(req.t), listTickets(req.t)]);
