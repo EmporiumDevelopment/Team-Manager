@@ -19,8 +19,8 @@ import { takeNotices } from "../services/tournament/notices.js";
 // Captain-facing sign-up wizard, opened from the tournament's sign-up message.
 //
 // "Register team" opens a private draft: team details (name, tag, logo link) and up to
-// max_players players are added through pop-up forms, the captain is picked from the
-// server's members, and Submit runs the automatic checks. "My team" shows the team's
+// max_players players are added through pop-up forms, the member registering is the
+// captain, and Submit runs the automatic checks. "My team" shows the team's
 // status and lets the captain edit the roster (same wizard), withdraw, or hand the team
 // to someone else (Transfer captain: they have to accept, see captainTransfer.js).
 //
@@ -65,7 +65,7 @@ function draftView(t, draft) {
     if (draft.notice) lines.push(draft.notice, "");
     lines.push(
         `**Team:** ${r.name ? `${r.name} [${r.tag}]` : "*not set — press Team details*"}`,
-        `**Captain:** <@${r.captainId}>${draft.mode === "edit" ? " · *to change it, use **Transfer captain** under My team*" : ""}`,
+        `**Captain:** <@${r.captainId}>${draft.mode === "edit" ? " · *to change it, use **Transfer captain** under My team*" : " (you) · *after registering you can hand it over with **Transfer captain** under My team*"}`,
         `**Logo:** ${r.logoUrl ? `[link](${r.logoUrl})` : "none"}`,
         "",
         `**Players (${r.players.length}/${t.max_players})** — first ${t.min_players} start, the rest are subs`,
@@ -98,11 +98,8 @@ function draftView(t, draft) {
         new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:submit:${id}`).setLabel(editing ? "Submit changes" : "Submit").setEmoji("✅").setStyle(ButtonStyle.Success),
         new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:cancel:${id}`).setLabel("Discard").setStyle(ButtonStyle.Danger),
     );
-    const captain = new ActionRowBuilder().addComponents(
-        new UserSelectMenuBuilder().setCustomId(`${SIGNUP_PREFIX}:captain:${id}`).setPlaceholder("Captain").setDefaultUsers([r.captainId]),
-    );
-    // Once a team exists the captain only changes through a transfer the new captain accepts.
-    const rows = editing ? [buttons] : [buttons, captain];
+    // The captain is whoever registers; it only changes through a transfer the new captain accepts.
+    const rows = [buttons];
     if (r.players.length || r.logoUrl) {
         const options = r.players.flatMap((p, i) => [
             { label: `Edit player ${i + 1}: ${p.ign}`.slice(0, 100), value: `edit:${i}`, emoji: "✏️" },
@@ -360,13 +357,6 @@ async function handleComponent(interaction, t, action) {
         if (!roster.players[index]) return interaction.update(draftView(t, draft));
         if (kind === "edit") return interaction.showModal(playerModal(t, index, roster.players[index]));
         roster.players.splice(index, 1);
-        saveDraft(interaction, t.id, draft);
-        return interaction.update(draftView(t, draft));
-    }
-    if (action === "captain") {
-        const user = interaction.users.first();
-        if (user?.bot) draft.notice = "⚠️ A bot can't be the captain.";
-        else if (user) roster.captainId = user.id;
         saveDraft(interaction, t.id, draft);
         return interaction.update(draftView(t, draft));
     }

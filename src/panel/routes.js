@@ -11,9 +11,10 @@ import { fromInput } from "./time.js";
 import { MESSAGE_KINDS } from "../services/tournament/presets.js";
 import { roleProblem } from "../tournament/captainRoles.js";
 import {
-    acceptTeam, deleteTeam, fillSlots, getTeam, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, rosterFlags, setChecks, setVip,
-    verificationQueue,
+    acceptTeam, adminRegisterTeam, deleteTeam, fillSlots, getTeam, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, rosterFlags,
+    setChecks, setVip, verificationQueue,
 } from "../services/tournament/teams.js";
+import { changeCaptain } from "../services/tournament/captainTransfer.js";
 import {
     advanceStage, drawGroups, drawStage, getStructure, previewDraw, previewStageDraw, revertPlan, revertStage, setStageGames,
 } from "../services/tournament/draw.js";
@@ -104,6 +105,33 @@ function action(handler) {
             next(error);
         }
     };
+}
+
+// The member an admin typed: a Discord ID, a mention, or a username / display name.
+// Returns null for an empty field; throws when nobody (or more than one member) matches.
+async function findMember(guild, text) {
+    const value = String(text ?? "").trim();
+    if (!value) return null;
+    const idMatch = value.match(/^<@!?(\d{15,25})>$/) ?? value.match(/^(\d{15,25})$/);
+    if (idMatch) {
+        const member = await guild.members.fetch(idMatch[1]).catch(() => null);
+        if (!member) throw new TournamentError(`Nobody with the ID ${idMatch[1]} is in this server.`);
+        return member;
+    }
+    const name = value.replace(/^@/, "").toLowerCase();
+    const found = await guild.members.fetch({ query: name, limit: 20 }).catch(() => null);
+    const exact = [...(found?.values() ?? [])].filter(m => [m.user.username, m.user.globalName, m.displayName].some(n => n?.toLowerCase() === name));
+    if (exact.length === 1) return exact[0];
+    throw new TournamentError(exact.length
+        ? `More than one member is called "${value}": use their Discord ID.`
+        : `Nobody called "${value}" is in this server. Use their username or Discord ID.`);
+}
+
+// Error text from the services mentions members as <@id>: show their names instead.
+async function withNames(guild, text) {
+    const ids = [...text.matchAll(/<@!?(\d{15,25})>/g)].map(m => m[1]);
+    const names = await memberNames(guild, ids);
+    return text.replace(/<@!?(\d{15,25})>/g, (m, id) => names.get(id) ?? id);
 }
 
 // Display names for Discord IDs (members not in the server fall back to the ID).
@@ -847,8 +875,50 @@ export function guildRouter(client) {
         const team = await requireTeam(req.t.id, req.params.teamId);
         const vip = req.body.vip === "1";
         await setVip(req.t, team.id, vip);
-        log(req, `⭐ VIP ticket ${vip ? "given to" : "removed from"} **${team.name}** in **${req.t.name}**`);
-        return { ok: vip ? `${team.name} has a VIP ticket.` : `VIP ticket removed from ${team.name}.` };
+        log(req, `⭐ VIP ${vip ? "given to" : "removed from"} **${team.name}** in **${req.t.name}**`);
+        return { ok: vip ? `${team.name} is VIP: it skips the waitlist.` : `VIP removed from ${team.name}.` };
+    }));
+    tournament.post("/teams/:teamId/captain", action(async req => {
+        const team = await requireTeam(req.t.id, req.params.teamId);
+        const member = await findMember(req.guild, req.body.captain);
+        if (!member) throw new TournamentError("Enter the new captain's Discord username or ID.");
+        if (member.user.bot) throw new TournamentError("A bot can't be the captain.");
+        try {
+            await changeCaptain(req.t, team.id, member.id);
+        } catch (error) {
+            if (error instanceof TournamentError) throw new TournamentError(await withNames(req.guild, error.message));
+            throw error;
+        }
+        log(req, `👑 Captain of **${team.name}** in **${req.t.name}** changed from <@${team.captain_discord_id}> to <@${member.id}>`);
+        return { ok: `@${member.displayName} is now the captain of ${team.name}.` };
+    }));
+    tournament.get("/teams/new", (req, res) => {
+        res.send(views.addTeamPage({ ctx: req.ctx, t: req.t }));
+    });
+    tournament.post("/teams/new", action(async req => {
+        const body = req.body;
+        const captain = await findMember(req.guild, body.captain);
+        if (!captain) throw new TournamentError("Enter the captain's Discord username or ID.");
+        if (captain.user.bot) throw new TournamentError("A bot can't be the captain.");
+        const players = [];
+        for (let i = 1; i <= req.t.max_players; i++) {
+            const ign = String(body[`ign_${i}`] ?? "").trim();
+            const gameId = String(body[`game_${i}`] ?? "").trim();
+            const who = String(body[`discord_${i}`] ?? "").trim();
+            if (!ign && !gameId && !who) continue;
+            const member = who ? await findMember(req.guild, who) : null;
+            players.push({ ign, gameId, discordId: member?.id ?? null });
+        }
+        const roster = { name: String(body.name ?? ""), tag: String(body.tag ?? ""), logoUrl: String(body.logo_url ?? ""), captainId: captain.id, players };
+        const vip = body.vip === "1";
+        const result = await adminRegisterTeam(req.t, roster, req.user.id, { vip });
+        if (!result.ok) throw new TournamentError(await withNames(req.guild, result.problems.join(" ")));
+        const { team } = result;
+        log(req, `➕ **${team.name}** registered for **${req.t.name}** with captain <@${captain.id}>${vip ? " as VIP" : ""}`);
+        return {
+            redirect: `${req.baseUrl}/teams?tab=${team.status}&team=${team.id}`,
+            ok: team.status === "accepted" ? `${team.name} is registered and accepted.` : `${team.name} is registered. The tournament is full, so it's on the waitlist${vip ? " (first in line as VIP)" : ""}.`,
+        };
     }));
 
     tournament.post("/requests/:requestId", action(async req => {

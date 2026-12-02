@@ -499,6 +499,8 @@ const COLUMNS = [
     ["bot_manager_settings", "master_id", "VARCHAR(30) DEFAULT NULL"],
     // VIP: a paid place in a later stage (stage_order), and the sales embed / tickets setup.
     ["tournament_teams", "vip_stage", "INT DEFAULT NULL"],
+    // VIP given by an admin (the organisers' own, e.g. a collab team): not one of the slots on sale.
+    ["tournament_teams", "vip_by_admin", "TINYINT NOT NULL DEFAULT 0"],
     ["tournaments", "vip_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "vip_message_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "vip_category_id", "VARCHAR(30) DEFAULT NULL"],

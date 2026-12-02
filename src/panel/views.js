@@ -923,13 +923,14 @@ function playerTable(team, names) {
     return `<table class="compact"><thead><tr><th>#</th><th>In-game name</th><th>Player ID</th><th>Discord</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-function blockControls(url, team, names, blocked) {
+// extra: more forms for the "More actions" fold (e.g. Change captain).
+function blockControls(url, team, names, blocked, extra = "") {
     const who = h(names.get(team.registered_by) ?? team.registered_by);
     if (blocked.has(team.registered_by)) {
         return `<form method="post" action="${url}/unblock" class="inline-form">
-  ${badge("Applicant blocked", "bad")}<button>Unblock ${who}</button></form>`;
+  ${badge("Applicant blocked", "bad")}<button>Unblock ${who}</button></form>${extra ? `<details class="more"><summary>More actions</summary>${extra}</details>` : ""}`;
     }
-    return `<details class="more"><summary>More actions</summary>
+    return `<details class="more"><summary>More actions</summary>${extra}
 <form method="post" action="${url}/block" class="inline-form" data-confirm="Stop ${who} from sending applications and roster edits in every tournament here?">
   <input name="reason" placeholder="Reason for blocking (optional)" maxlength="500">
   <button class="danger">Block ${who} from applying</button>
@@ -956,9 +957,15 @@ function teamCard(guild, t, team, names, blocked, openId = null) {
 </form>
 <form method="post" action="${url}/vip" class="inline-form">
   <input type="hidden" name="vip" value="${team.vip ? 0 : 1}">
-  <button>${team.vip ? "Remove VIP ticket" : "Give VIP ticket"}</button>
+  <button>${team.vip ? "Remove VIP" : "Make VIP"}</button>
 </form>`;
     }
+    // An admin can set the captain straight away (the captain's own transfer needs accepting).
+    const captainForm = active && !["completed", "cancelled"].includes(t.status)
+        ? `<form method="post" action="${url}/captain" class="inline-form" data-confirm="Make this member the captain of ${h(team.name)}? The current captain loses control of the team.">
+  <input name="captain" placeholder="New captain: username or Discord ID" maxlength="40" required>
+  <button>Change captain</button>
+</form>` : "";
     if (team.status === "waitlisted" && !["completed", "cancelled"].includes(t.status)) {
         controls += `<form method="post" action="${url}/priority" class="inline-form">
   <input type="hidden" name="first" value="${team.queue_priority_at ? 0 : 1}">
@@ -969,7 +976,7 @@ function teamCard(guild, t, team, names, blocked, openId = null) {
         controls += `<form method="post" action="${url}/delete" class="inline-form" data-confirm="Delete the application from ${h(team.name)} for good?">
   <button class="danger">Delete application</button></form>`;
     }
-    controls += blockControls(url, team, names, blocked);
+    controls += blockControls(url, team, names, blocked, captainForm);
     const kind = { pending: "pending", accepted: "ok", waitlisted: "wait", denied: "bad", withdrawn: "bad" }[team.status];
     // A compact row (logo, name, tag, badges, captain, player count); click to open the
     // roster and actions. Teams awaiting verification start open.
@@ -979,7 +986,7 @@ function teamCard(guild, t, team, names, blocked, openId = null) {
     ${team.logo_url ? `<img class="logo" src="${h(team.logo_url)}" alt="" referrerpolicy="no-referrer">` : `<span class="logo noicon">${h(team.tag.slice(0, 3))}</span>`}
     <span class="team-name"><strong>${h(team.name)}</strong> <span class="muted">[${h(team.tag)}]</span></span>
     <span class="team-meta muted small">${icon("users-three")} ${team.players.length} · ${icon("crown")} ${captain}</span>
-    <span class="team-badges">${team.vip ? badge("VIP", "vip") : ""}${team.is_bot ? badge("Bot", "draft") : ""}${badge(TEAM_STATUS_LABELS[team.status], kind)}</span>
+    <span class="team-badges">${team.vip ? badge(team.vip_by_admin ? "VIP · organisers" : "VIP", "vip") : ""}${team.is_bot ? badge("Bot", "draft") : ""}${badge(TEAM_STATUS_LABELS[team.status], kind)}</span>
   </summary>
   <div class="team-body">
     <div class="muted small">Captain ${captain}${team.registered_by !== team.captain_discord_id ? ` · applied by ${h(names.get(team.registered_by) ?? team.registered_by)}` : ""} · registered ${fmtDate(team.registered_at)}${team.status_reason ? ` · ${h(team.status_reason)}` : ""}</div>
@@ -1015,12 +1022,43 @@ export function teamsPage({ ctx, t, teams, tab, names, blocked, openId = null })
     <button class="primary">Accept ticked teams</button>
   </form>
 </section>` : "";
-    const body = `<h1>Registrations</h1>
+    const canAdd = ["draft", "registration", "closed"].includes(t.status);
+    const body = `<div class="page-head"><div><h1>Registrations</h1></div>
+  ${canAdd ? `<a class="button primary" href="${url}/new">${icon("plus")} Register a team</a>` : ""}</div>
 <nav class="tabs">${tabs}</nav>
 ${bulk}
 ${info.note ? `<p class="muted small">${h(info.note)}</p>` : ""}
 ${list.length ? list.map(team => teamCard(ctx.guild, t, team, names, blocked, openId)).join("") : `<section class="card"><p class="muted">${h(info.empty)}</p></section>`}`;
     return tournamentLayout({ ctx, t, active: "teams", title: "Registrations", body });
+}
+
+// An admin registers a team for someone else (an invited or collab team).
+export function addTeamPage({ ctx, t }) {
+    const url = `${base(ctx.guild, t)}/teams`;
+    const rows = Array.from({ length: t.max_players }, (_, i) => `<tr>
+  <td>${i + 1}${i >= t.min_players ? ` <span class="muted small">sub</span>` : ""}</td>
+  <td><input name="ign_${i + 1}" maxlength="50" aria-label="Player ${i + 1} in-game name"${i < t.min_players ? " required" : ""}></td>
+  <td><input name="game_${i + 1}" inputmode="numeric" maxlength="15" aria-label="Player ${i + 1} player ID"${i < t.min_players ? " required" : ""}></td>
+  <td><input name="discord_${i + 1}" maxlength="40" placeholder="optional" aria-label="Player ${i + 1} Discord username or ID"></td>
+</tr>`).join("");
+    const card = settingCard({
+        title: "Team", action: `${url}/new`,
+        desc: `The captain gets the team on Discord (<strong>My team</strong>) and can edit it from there. The usual checks run (bans, duplicate players, the team tag on ${h(t.min_tagged_players)} players); the manual ones count as done, so the team goes straight in, or on the waitlist when the tournament is full.`,
+        body: `<div class="grid-form pair">
+      <label>Team name<input name="name" maxlength="50" required></label>
+      <label>Tag<input name="tag" maxlength="12" required></label>
+      <label>Captain<input name="captain" maxlength="40" placeholder="Discord username or ID" required></label>
+      <label>Logo link (optional)<input name="logo_url" type="url" maxlength="500" placeholder="https://"></label></div>
+    <label class="check"><input type="checkbox" name="vip" value="1"> VIP: skips the waitlist. The organisers' own place, so it doesn't use one of the VIP slots on sale.</label>
+    <div class="scroll"><table class="compact"><thead><tr><th>#</th><th>In-game name</th><th>Player ID</th><th>Discord</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="muted small">The first ${h(t.min_players)} players start, the rest are subs.</p>`,
+        buttons: `<a class="button" href="${url}">Cancel</a><button class="primary">Register team</button>`,
+    });
+    const body = `<div class="page-head"><div><h1>Register a team</h1>
+  <p class="muted">For a team you're adding yourself, e.g. an invited or collab team.</p></div></div>
+${card}`;
+    return tournamentLayout({ ctx, t, active: "teams", title: "Register a team", width: "narrow", body,
+        crumb: [["Registrations", url], ["Register a team"]] });
 }
 
 function requestCard(guild, t, request, names) {

@@ -39,7 +39,7 @@ function saleOrder(t, stages) {
 
 async function counts(conn, t, order) {
     const [{ sold }] = order === 1
-        ? await q(conn, "SELECT COUNT(*) AS sold FROM tournament_teams WHERE tournament_id = ? AND vip = 1 AND status IN ('pending', 'accepted', 'waitlisted')", [t.id])
+        ? await q(conn, "SELECT COUNT(*) AS sold FROM tournament_teams WHERE tournament_id = ? AND vip = 1 AND vip_by_admin = 0 AND status IN ('pending', 'accepted', 'waitlisted')", [t.id])
         : await q(conn, "SELECT COUNT(*) AS sold FROM tournament_teams WHERE tournament_id = ? AND vip_stage = ? AND status = 'accepted'", [t.id, order]);
     const [{ open }] = await q(conn, "SELECT COUNT(*) AS open FROM tournament_vip_tickets WHERE tournament_id = ? AND stage_order = ? AND status = 'open'", [t.id, order]);
     return { sold: Number(sold), open: Number(open) };

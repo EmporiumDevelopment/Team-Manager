@@ -8,6 +8,7 @@ import { getTeam } from "../services/tournament/teams.js";
 import { dmCaptain } from "./discord.js";
 import { syncTeamCaptainRole } from "./captainRoles.js";
 import { sendTournamentLog } from "./log.js";
+import { groupColour } from "../services/tournament/groupNames.js";
 
 // Discord side of day picks: one message per stage with its groups (days), how many
 // teams can play each, and a button per group. A captain presses every group their
@@ -24,7 +25,7 @@ export function isPickInteraction(customId) {
 
 const dayName = day => (day.startsAt ? `${day.label} · ${formatDay(day.startsAt)}` : day.label);
 
-function pickMessage(t, view) {
+export function pickMessage(t, view) {
     const { round, days } = view;
     const open = round.status === "open";
     const firstStage = round.stage_order === 1;
@@ -33,25 +34,35 @@ function pickMessage(t, view) {
         drawn: "✅ **The groups are drawn.** Check the announcement for your group.",
         cancelled: "Picks for this stage were stopped.",
     }[round.status];
-    const rules = firstStage
-        ? "**Teams that don't pick won't be drawn into a group** (they go on the waitlist), and teams whose days are all full go on the waitlist too."
-        : "Teams that don't pick can be placed on any day. A team whose days are all full loses its place to the next best team that can play.";
-    const lines = days.map(day => `**${day.label}**${day.startsAt ? ` · ${ts(day.startsAt, "F")}` : ""}\n` +
-        `> ${day.count} team${day.count === 1 ? "" : "s"} can play${day.only ? ` · ${day.only} only this day` : ""}`);
+    const rule = firstStage ? "Teams that don't pick go on the waitlist." : "Teams that don't pick can be put on any day.";
+    // The start time most groups share goes at the top; a group starting at another
+    // time says so on its own line.
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const timeOf = ms => ((Number(ms) % DAY_MS) + DAY_MS) % DAY_MS;
+    const tally = new Map();
+    for (const day of days) if (day.startsAt) tally.set(timeOf(day.startsAt), (tally.get(timeOf(day.startsAt)) ?? 0) + 1);
+    const usual = [...tally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const usualDay = days.find(day => day.startsAt && timeOf(day.startsAt) === usual);
+    const lines = days.map(day => {
+        const when = day.startsAt
+            ? `${ts(day.startsAt, "D")}${timeOf(day.startsAt) === usual ? "" : ` · starts at **${ts(day.startsAt, "t")}**`} · `
+            : "";
+        return `${groupColour(day.number).emoji} **${day.label}**\n` +
+            `> ${when}${day.count} team${day.count === 1 ? "" : "s"} can play${day.only ? ` (${day.only} only this day)` : ""}`;
+    });
+    const top = open
+        ? [`Press **every group your team can play**. Press it again to take it off.`, usualDay ? `🕗 All games start at **${ts(usualDay.startsAt, "t")}**.` : null]
+        : [state];
     const embed = new EmbedBuilder()
         .setColor(COLOUR)
         .setTitle(`📅 Pick your days · ${round.stage_name} · ${t.name}`.slice(0, 256))
-        .setDescription([
-            open
-                ? `Captains: press **every group your team can play**. Press a group again to take it off.\n\nTeams that can play the fewest days are placed first; on a tie, whoever picked first goes first. ${rules}`
-                : state,
-            "",
-            ...lines,
-        ].join("\n").slice(0, 4096))
-        .setFooter({ text: `${view.picked.length} of ${view.eligible} teams have picked` });
+        .setDescription([...top.filter(Boolean), "", ...lines].join("\n").slice(0, 4096))
+        .setFooter({ text: `${view.picked.length} of ${view.eligible} teams have picked${open ? ` · ${rule}` : ""}` });
+    // "Group Red" with the group's colour as an emoji.
     const buttons = days.slice(0, 25).map(day => new ButtonBuilder()
         .setCustomId(`${PICK_PREFIX}:${round.id}:${day.number}`)
-        .setLabel(dayName(day).slice(0, 80))
+        .setLabel(day.label.slice(0, 80))
+        .setEmoji(groupColour(day.number).emoji)
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(!open));
     const rows = [];

@@ -1,6 +1,6 @@
 import { q, TournamentError, withTransaction } from "./db.js";
 import { emit } from "./events.js";
-import { isApplicationBlocked } from "./bans.js";
+import { findBans, isApplicationBlocked } from "./bans.js";
 import { EDITABLE_STATUSES } from "./teams.js";
 
 // Captain transfers: the captain asks another member to take over the team; nothing
@@ -65,6 +65,32 @@ export async function pendingForUser(tournamentId, userId) {
 export async function cancelTransfer(team, userId) {
     const result = await q(null, "UPDATE tournament_captain_transfers SET status = 'cancelled' WHERE team_id = ? AND from_id = ? AND status = 'pending'", [team.id, userId]);
     if (!result.affectedRows) throw new TournamentError("There's no open captain request to cancel.");
+}
+
+// An admin makes userId the captain straight away (no request to accept), e.g. when the
+// wrong member was set or the captain left. Open captain requests for the team are
+// cancelled. Returns the team as it was before.
+export async function changeCaptain(t, teamId, userId) {
+    if (!/^\d{15,25}$/.test(String(userId ?? ""))) throw new TournamentError("Pick a Discord member.");
+    const team = await withTransaction(async conn => {
+        const [row] = await q(conn, "SELECT * FROM tournament_teams WHERE id = ? AND tournament_id = ? FOR UPDATE", [Number(teamId) || 0, t.id]);
+        if (!row) throw new TournamentError("Team not found.");
+        if (!ACTIVE_TEAM.includes(row.status)) throw new TournamentError("This team is no longer in the tournament.");
+        if (!["draft", ...EDITABLE_STATUSES].includes(t.status)) throw new TournamentError("This tournament is over: the captain can't change any more.");
+        if (row.captain_discord_id === userId) throw new TournamentError("That member is already the captain.");
+        if ((await findBans(conn, t.guild_id, [], [userId])).length) throw new TournamentError(`<@${userId}> is banned from tournaments in this server.`);
+        const other = await captainOfOtherTeam(conn, t.id, userId, row.id);
+        if (other) throw new TournamentError(`<@${userId}> already runs a team in this tournament (${other}).`);
+        await q(conn, "UPDATE tournament_teams SET captain_discord_id = ?, registered_by = ? WHERE id = ?", [userId, userId, row.id]);
+        await q(conn, "UPDATE tournament_captain_transfers SET status = 'cancelled' WHERE team_id = ? AND status = 'pending'", [row.id]);
+        return row;
+    });
+    // The captain role and group roles follow the new captain, who is told by DM.
+    const updated = { ...team, captain_discord_id: userId, registered_by: userId };
+    emit("roster", { tournament: t, team: updated });
+    emit("team", { tournament: t, team: updated, status: "captain" });
+    emit("changed", { tournament: t });
+    return team;
 }
 
 // The invited member accepts or declines. Returns { transfer, team } (team as it was before).

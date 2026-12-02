@@ -237,6 +237,7 @@ const STATUS_DMS = {
     waitlisted: (team, t) => `⏳ Your team **${team.name}** passed verification for **${t.name}**, but all slots are taken, so it's on the waitlist. You'll get a message if a slot opens up.`,
     denied: (team, t) => `❌ Your team **${team.name}** was denied for **${t.name}**.`,
     withdrawn: (team, t) => `Your team **${team.name}** has been withdrawn from **${t.name}**.`,
+    captain: (team, t) => `👑 An organiser made you the captain of **${team.name}** in **${t.name}**. Use **My team** in the registration channel to manage it.`,
 };
 
 // DMs the captain, or pings them in captain-chat when their DMs are closed.

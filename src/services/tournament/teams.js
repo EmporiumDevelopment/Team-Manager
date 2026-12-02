@@ -204,6 +204,8 @@ async function writeRoster(conn, teamId, tournamentId, roster) {
 
 // Returns { ok: true, team } or { ok: false, problems } (automatic denial).
 export async function registerTeam(tournament, roster, userId) {
+    // Whoever registers is the captain; handing the team over is a transfer the new captain accepts.
+    roster = { ...roster, captainId: userId };
     const result = await withTransaction(async conn => {
         const t = await lockTournament(conn, tournament.id);
         if (t.status !== "registration") throw new TournamentError("Registration for this tournament is closed.");
@@ -227,6 +229,33 @@ export async function registerTeam(tournament, roster, userId) {
 
     if (!result.ok) return result;
     const team = await getTeam(tournament.id, result.teamId);
+    emit("changed", { tournament: result.tournament });
+    return { ok: true, team };
+}
+
+// An admin registers a team for its captain (e.g. an invited or collab team), from the
+// draft until groups are drawn. The automatic checks still run; the manual ones count as
+// done, so the team goes straight in, or on the waitlist when the tournament is full.
+// vip: the organisers' own VIP place (see setVip). Returns { ok: true, team } or { ok: false, problems }.
+export async function adminRegisterTeam(tournament, roster, adminId, { vip = false } = {}) {
+    const result = await withTransaction(async conn => {
+        const t = await lockTournament(conn, tournament.id);
+        if (!["draft", ...SLOT_STATUSES].includes(t.status)) throw new TournamentError("Teams can only be added before groups are drawn.");
+        const problems = await allProblems(conn, t, roster, { userId: roster.captainId });
+        if (problems.length) return { ok: false, problems };
+        const [{ n }] = await q(conn, "SELECT COUNT(*) AS n FROM tournament_teams WHERE tournament_id = ? AND status = 'accepted'", [t.id]);
+        const status = Number(n) < t.max_teams ? "accepted" : "waitlisted";
+        const insert = await q(conn, `
+            INSERT INTO tournament_teams (tournament_id, name, tag, captain_discord_id, registered_by, status, vip, vip_by_admin,
+                check_level, check_emulator, check_ingame_ban, queued_at, reviewed_by, reviewed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, NOW(), ?, NOW())
+        `, [t.id, roster.name.trim(), roster.tag.trim(), roster.captainId, roster.captainId, status, vip ? 1 : 0, vip ? 1 : 0, adminId]);
+        await writeRoster(conn, insert.insertId, t.id, roster);
+        return { ok: true, teamId: insert.insertId, status, tournament: t };
+    });
+    if (!result.ok) return result;
+    const team = await getTeam(tournament.id, result.teamId);
+    emit("team", { tournament, team, status: result.status, reason: "The organisers registered your team. Use **My team** in the registration channel to see or edit the roster." });
     emit("changed", { tournament: result.tournament });
     return { ok: true, team };
 }
@@ -354,20 +383,21 @@ export async function removeTeam(tournament, teamId, { status, reason, actorId }
     emit("changed", { tournament });
 }
 
+// An admin gives or takes a team's VIP place. Given by an admin it's the organisers' own
+// (e.g. a collab team): it skips the waitlist like a bought one but doesn't use up one of
+// the VIP slots on sale, so there's no limit.
 export async function setVip(tournament, teamId, vip) {
-    await withTransaction(async conn => {
+    const changed = await withTransaction(async conn => {
         const t = await lockTournament(conn, tournament.id);
         const [team] = await q(conn, "SELECT * FROM tournament_teams WHERE id = ? AND tournament_id = ?", [Number(teamId) || 0, t.id]);
         if (!team) throw new TournamentError("Team not found.");
-        if (vip && !team.vip) {
-            const [{ n }] = await q(conn, `
-                SELECT COUNT(*) AS n FROM tournament_teams WHERE tournament_id = ? AND vip = 1 AND status IN ('pending', 'accepted', 'waitlisted')
-            `, [t.id]);
-            if (Number(n) >= t.vip_tickets) throw new TournamentError(`All ${t.vip_tickets} VIP tickets are used.`);
-        }
-        await q(conn, "UPDATE tournament_teams SET vip = ? WHERE id = ?", [vip ? 1 : 0, team.id]);
+        if (Boolean(team.vip) === vip) return false;
+        await q(conn, "UPDATE tournament_teams SET vip = ?, vip_by_admin = ? WHERE id = ?", [vip ? 1 : 0, vip ? 1 : 0, team.id]);
+        return true;
     });
+    if (!changed) return;
     emit("changed", { tournament });
+    if (vip) await fillSlots(tournament);
 }
 
 // Promotes waitlisted teams into free slots: VIP first, then by queue time.

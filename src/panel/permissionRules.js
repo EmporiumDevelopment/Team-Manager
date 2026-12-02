@@ -15,7 +15,7 @@ const RULES = [
     [/^\/tournaments$/, "tournaments"],
     [/^\/(blocks|bans)(\/|$)/, "registrations"],
     [/^\/sheets(\/|$)/, "server"],
-    [/^\/t\/\d+\/(teams\/bulk-accept|teams\/\d+\/(review|vip|block|unblock|priority)|requests\/\d+)$/, "registrations"],
+    [/^\/t\/\d+\/(teams\/(bulk-accept|new)|teams\/\d+\/(review|vip|block|unblock|priority|captain)|requests\/\d+)$/, "registrations"],
     [/^\/t\/\d+\/teams\/\d+\/delete$/, "delete"],
     [/^\/t\/\d+\/calendar\/slots\/\d+\/(claim|release)$/, "any"], // taking someone else off a slot is checked in the route
     [/^\/t\/\d+\/calendar(\/|$)/, "schedule"],

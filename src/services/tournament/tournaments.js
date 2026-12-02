@@ -308,7 +308,7 @@ export async function setChannels(tournamentId, fields) {
 
 export async function teamCounts(tournamentId) {
     const rows = await q(null, `
-        SELECT status, COUNT(*) AS n, SUM(vip) AS vip FROM tournament_teams WHERE tournament_id = ? GROUP BY status
+        SELECT status, COUNT(*) AS n, SUM(vip = 1 AND vip_by_admin = 0) AS vip FROM tournament_teams WHERE tournament_id = ? GROUP BY status
     `, [tournamentId]);
     const counts = { pending: 0, accepted: 0, waitlisted: 0, denied: 0, withdrawn: 0, vipUsed: 0 };
     for (const row of rows) {
