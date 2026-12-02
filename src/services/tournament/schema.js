@@ -315,6 +315,60 @@ const TABLES = [
         kills INT NOT NULL DEFAULT 0,
         PRIMARY KEY (group_id, team_id, game_number)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // Penalties in a group (see penalties.js): kind "points" takes `points` off the total,
+    // "game" scores no points for game_number, "dq" disqualifies (last, never qualifies).
+    `CREATE TABLE IF NOT EXISTS tournament_penalties (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        stage_id INT NOT NULL,
+        group_id INT NOT NULL,
+        team_id INT NOT NULL,
+        kind VARCHAR(10) NOT NULL,
+        points INT NOT NULL DEFAULT 0,
+        game_number INT DEFAULT NULL,
+        reason VARCHAR(200) NOT NULL,
+        created_by VARCHAR(30) DEFAULT NULL,
+        created_at BIGINT NOT NULL,
+        INDEX idx_penalties_group (group_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // A captain's result for one game with a screenshot, waiting for staff to approve it
+    // (see submissions.js). status: pending, approved, denied, superseded.
+    `CREATE TABLE IF NOT EXISTS tournament_result_submissions (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        stage_id INT NOT NULL,
+        group_id INT NOT NULL,
+        team_id INT NOT NULL,
+        game_number INT NOT NULL,
+        placement INT NOT NULL,
+        kills INT NOT NULL DEFAULT 0,
+        submitted_by VARCHAR(30) NOT NULL,
+        image MEDIUMBLOB,
+        image_mime VARCHAR(30) DEFAULT NULL,
+        status VARCHAR(12) NOT NULL DEFAULT 'pending',
+        reason VARCHAR(300) DEFAULT NULL,
+        reviewed_by VARCHAR(30) DEFAULT NULL,
+        created_at BIGINT NOT NULL,
+        reviewed_at BIGINT DEFAULT NULL,
+        INDEX idx_submissions_tournament (tournament_id, status),
+        INDEX idx_submissions_group (group_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // What staff did on the panel (see panelActivity.js), newest first on the Activity page.
+    `CREATE TABLE IF NOT EXISTS panel_activity (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        guild_id VARCHAR(30) NOT NULL,
+        tournament_id INT DEFAULT NULL,
+        user_id VARCHAR(30) NOT NULL,
+        user_name VARCHAR(100) DEFAULT NULL,
+        path VARCHAR(200) NOT NULL,
+        text VARCHAR(600) NOT NULL,
+        created_at BIGINT NOT NULL,
+        INDEX idx_activity_guild (guild_id, id),
+        INDEX idx_activity_tournament (tournament_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 // Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS doesn't touch
@@ -416,6 +470,25 @@ const COLUMNS = [
     ["tournament_groups", "room_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournament_groups", "divider_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournament_stages", "end_divider_id", "VARCHAR(30) DEFAULT NULL"],
+    // Prize pool (shown on the information message and the winners announcement):
+    // a headline total, the prize per place (JSON list of text), extra prizes (one per
+    // line) and how prizes are paid out.
+    ["tournaments", "prize_total", "VARCHAR(100) DEFAULT NULL"],
+    ["tournaments", "prize_places", "TEXT DEFAULT NULL"],
+    ["tournaments", "prize_extras", "TEXT DEFAULT NULL"],
+    ["tournaments", "prize_note", "TEXT DEFAULT NULL"],
+    // Maps for game 1, 2, ... (comma list; repeats when a stage plays more games).
+    ["tournaments", "map_rotation", "VARCHAR(300) DEFAULT NULL"],
+    // Each group is pinged this many minutes before its first game (0 = off).
+    ["tournaments", "reminder_minutes", "INT NOT NULL DEFAULT 30"],
+    ["tournament_groups", "reminder_sent_at", "BIGINT DEFAULT NULL"],
+    // The "Submit result" message in each group's results channel.
+    ["tournament_groups", "submit_message_id", "VARCHAR(30) DEFAULT NULL"],
+    // Wrapping up: when the winners were announced (and the message), and when the
+    // tournament's channels were archived (read-only).
+    ["tournaments", "winners_announced_at", "BIGINT DEFAULT NULL"],
+    ["tournaments", "winners_message_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "archived_at", "BIGINT DEFAULT NULL"],
 ];
 
 async function ensureColumn(db, table, column, definition) {

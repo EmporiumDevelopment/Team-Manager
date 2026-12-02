@@ -34,11 +34,14 @@ export function placementPoints(placement, scoring = DEFAULT_SCORING) {
 }
 
 // teamIds: teams in the group. results: [{ team_id, game_number, placement, kills }].
+// penalties: [{ team_id, kind, points, game_number }] (see penalties.js): "points" takes
+// points off, "game" scores nothing for that game, "dq" puts the team last for good.
 // Ranking: total points, then chicken dinners, placement points, kills, and finally
-// the placement in the most recent game played.
-export function computeStandings(teamIds, results, scoring = DEFAULT_SCORING) {
+// the placement in the most recent game played. Disqualified teams always come last.
+export function computeStandings(teamIds, results, scoring = DEFAULT_SCORING, penalties = []) {
     const rows = new Map(teamIds.map(id => [id, {
         teamId: id, games: 0, wins: 0, placementPoints: 0, kills: 0, total: 0, lastPlacement: null, lastGame: 0, byGame: {},
+        penalty: 0, dq: false, penalties: [],
     }]));
 
     for (const r of results) {
@@ -58,11 +61,30 @@ export function computeStandings(teamIds, results, scoring = DEFAULT_SCORING) {
         }
     }
 
+    for (const p of penalties) {
+        const row = rows.get(p.team_id);
+        if (!row) continue;
+        row.penalties.push(p);
+        if (p.kind === "dq") {
+            row.dq = true;
+        } else if (p.kind === "points") {
+            row.penalty += Math.max(0, Number(p.points) || 0);
+        } else if (p.kind === "game") {
+            const game = row.byGame[p.game_number];
+            if (game && !game.voided) {
+                game.voided = true;
+                row.penalty += game.points;
+            }
+        }
+    }
+    for (const row of rows.values()) row.total -= row.penalty;
+
     return [...rows.values()].sort(compareRows).map((row, i) => ({ ...row, rank: i + 1 }));
 }
 
 export function compareRows(a, b) {
-    return b.total - a.total
+    return Number(Boolean(a.dq)) - Number(Boolean(b.dq))
+        || b.total - a.total
         || b.wins - a.wins
         || b.placementPoints - a.placementPoints
         || b.kills - a.kills
@@ -75,7 +97,7 @@ export function selectQualifiers(standingsByGroup, advancePerGroup, wildcards) {
     const qualified = [];
     const rest = [];
     for (const standings of standingsByGroup) {
-        standings.forEach((row, i) => (i < advancePerGroup ? qualified : rest).push(row));
+        standings.filter(row => !row.dq).forEach((row, i) => (i < advancePerGroup ? qualified : rest).push(row));
     }
     rest.sort(compareRows);
     return [...qualified, ...rest.slice(0, wildcards)].map(row => row.teamId);

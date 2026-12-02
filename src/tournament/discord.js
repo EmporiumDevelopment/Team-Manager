@@ -11,6 +11,10 @@ import { isBotCaptain } from "../services/tournament/testMode.js";
 import { getSchedule, scheduleText } from "../services/tournament/schedule.js";
 import { refreshVipMessage } from "./vipTickets.js";
 import { applyTournamentVisibility, messageCaptain, syncCaptainChat } from "./tournamentChannels.js";
+import { prizeText } from "../services/tournament/prizes.js";
+import { getVipStages } from "../services/tournament/vip.js";
+import { penaltyLabel } from "../services/tournament/penalties.js";
+import { attachReminders } from "./reminders.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
 // published standings. Reacts to service events (services/tournament/events.js), so
@@ -78,11 +82,41 @@ async function tournamentMessagePayload(t, kind) {
         .setColor(COLOUR)
         .setTitle(`${emoji} ${label} · ${t.name}`.slice(0, 256))
         .setDescription(messageText(t, kind))];
+    if (kind === "info") {
+        // From Settings → Prize pool and the VIP slots page, so these never go stale.
+        const prizes = prizeText(t);
+        if (prizes) embeds.push(new EmbedBuilder().setColor(COLOUR).setTitle(`💰 Prize pool · ${t.name}`.slice(0, 256)).setDescription(prizes));
+        const vip = await vipPricesText(t);
+        if (vip) embeds.push(new EmbedBuilder().setColor(COLOUR).setTitle(`⭐ VIP slots · ${t.name}`.slice(0, 256)).setDescription(vip));
+    }
     if (kind === "info" && !t.schedule_message_id) {
         const text = scheduleText(t, await getSchedule(t));
         if (text) embeds.push(new EmbedBuilder().setColor(COLOUR).setTitle(`📅 Schedule · ${t.name}`.slice(0, 256)).setDescription(text));
     }
-    return { embeds };
+    return { embeds: withinMessageLimit(embeds) };
+}
+
+// VIP slot prices for the information message, or null when none are for sale.
+async function vipPricesText(t) {
+    const stages = (await getVipStages(t)).filter(s => s.places > 0 && s.price);
+    if (!stages.length) return null;
+    const link = t.vip_channel_id && t.vip_message_id ? `https://discord.com/channels/${t.guild_id}/${t.vip_channel_id}/${t.vip_message_id}` : null;
+    return [
+        ...stages.map(s => `> \`${s.price}\` for ${s.name}`),
+        "",
+        `*Press **Buy VIP slot** on the ${link ? `[VIP message](${link})` : "VIP message"} to open a ticket. First come, first served!*`,
+    ].join("\n");
+}
+
+// Discord allows 6000 characters over all of a message's embeds: keep the first ones that fit.
+function withinMessageLimit(embeds) {
+    let total = 0;
+    return embeds.filter(embed => {
+        const size = (embed.data.title?.length ?? 0) + (embed.data.description?.length ?? 0) + (embed.data.footer?.text?.length ?? 0);
+        if (total + size > 5900) return false;
+        total += size;
+        return true;
+    });
 }
 
 // Posts the rules or information embed to channelId, editing the existing message
@@ -216,14 +250,17 @@ export async function dmCaptain(client, t, team, text) {
 function standingsEmbed(t, stage, group) {
     const header = "#   Team                  WWCD  Pl.  Kills  Total";
     const rows = group.standings.map(row => {
-        const name = (row.team?.name ?? "?").slice(0, 20).padEnd(20);
-        return `${String(row.rank).padStart(2)}  ${name}  ${String(row.wins).padStart(4)}  ${String(row.placementPoints).padStart(3)}  ${String(row.kills).padStart(5)}  ${String(row.total).padStart(5)}`;
+        const name = (row.dq ? `${(row.team?.name ?? "?").slice(0, 16)} DQ` : (row.team?.name ?? "?").slice(0, 20)).padEnd(20);
+        const marker = row.penalty && !row.dq ? "*" : " ";
+        return `${String(row.rank).padStart(2)}  ${name}  ${String(row.wins).padStart(4)}  ${String(row.placementPoints).padStart(3)}  ${String(row.kills).padStart(5)}  ${String(row.total).padStart(5)}${marker}`;
     });
+    // Penalties under the table: "Team: -5 pts (reason)".
+    const penalties = group.standings.flatMap(row => row.penalties.map(p => `• **${row.team?.name ?? "?"}**: ${penaltyLabel(p)} (${p.reason})`));
     const title = stage.group_count > 1 ? `${t.name} · ${stage.name} · ${groupLabel(stage, group)}` : `${t.name} · ${stage.name}`;
     return new EmbedBuilder()
         .setColor(COLOUR)
         .setTitle(title.slice(0, 256))
-        .setDescription(`\`\`\`\n${[header, ...rows].join("\n")}\n\`\`\``)
+        .setDescription(`\`\`\`\n${[header, ...rows].join("\n")}\n\`\`\`${penalties.length ? `\n**Penalties**\n${penalties.join("\n")}` : ""}`.slice(0, 4096))
         .setFooter({ text: `${group.resultCount ? "Results after the games played so far" : "No results yet"} · Pl. = placement points` })
         .setTimestamp();
 }
@@ -310,6 +347,25 @@ export function attachTournamentDiscord(client) {
     });
     for (const event of ["vip", "changed", "stageReady"]) tournamentEvents.on(event, refreshVip);
 
+    // The information message shows the prize pool and VIP prices.
+    const refreshInfo = ({ tournament }) => debounce(`info:${tournament.id}`, async () => {
+        const fresh = await getTournament(tournament.id, tournament.guild_id);
+        if (fresh) await refreshTournamentMessage(client, fresh, "info");
+    });
+    for (const event of ["prizes", "vip"]) tournamentEvents.on(event, refreshInfo);
+
+    // A captain's submitted result was checked: tell them.
+    tournamentEvents.on("submissionReviewed", ({ tournament, submission: s, approved }) => {
+        if (!s.team) return;
+        const what = `game ${s.game_number} (#${s.placement}, ${s.kills} kill${s.kills === 1 ? "" : "s"})`;
+        const text = approved
+            ? `✅ Your result for ${what} in **${tournament.name}** was approved and added to the standings.`
+            : `❌ Your result for ${what} in **${tournament.name}** wasn't accepted.${s.reason ? `\n> ${s.reason}` : ""}\nSend it again with the right details, or ask staff in your group's chat.`;
+        dmCaptain(client, tournament, s.team, text).catch(() => {});
+    });
+
+    attachReminders();
+
     tournamentEvents.on("schedule", ({ tournament }) => {
         debounce(`schedule:${tournament.id}`, async () => {
             const fresh = await getTournament(tournament.id, tournament.guild_id);
@@ -344,8 +400,25 @@ export function attachTournamentDiscord(client) {
     });
 
     // Group spaces: built when a stage's groups are drawn, removed when it ends.
-    tournamentEvents.on("spacesObsolete", ({ tournament, spaces }) => {
+    tournamentEvents.on("spacesObsolete", ({ tournament, spaces, resultMessageIds = [] }) => {
         queueRoles(tournament.id, () => deleteSpaces(client, tournament.guild_id, spaces));
+        // A reverted stage's published standings go too.
+        if (resultMessageIds.length) {
+            (async () => {
+                const t = await getTournament(tournament.id, tournament.guild_id);
+                for (const id of resultMessageIds) await deleteMessage(client, t?.results_channel_id, id);
+            })().catch(error => console.error("[tournament] Couldn't remove old standings:", error.message));
+        }
+    });
+    // A stage runs again after a revert: its group roles and channels come back (no new
+    // "groups are out" announcement), and captain roles return if the tournament had ended.
+    tournamentEvents.on("stageRestored", ({ tournament, stageId }) => {
+        queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
+        queueRoles(tournament.id, () => buildStageSpaces(client, tournament.id, tournament.guild_id, stageId));
+        debounce(`results:${stageId}`, async () => {
+            const t = await getTournament(tournament.id, tournament.guild_id);
+            if (t) await syncStandings(client, t, stageId);
+        });
     });
     tournamentEvents.on("stageFinished", ({ tournament, stageId }) => {
         queueRoles(tournament.id, () => deleteStageSpaces(client, tournament.id, tournament.guild_id, stageId));

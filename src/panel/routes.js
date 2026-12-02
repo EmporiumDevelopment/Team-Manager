@@ -14,7 +14,7 @@ import {
     acceptTeam, deleteTeam, fillSlots, getTeam, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, rosterFlags, setChecks, setVip,
     verificationQueue,
 } from "../services/tournament/teams.js";
-import { advanceStage, drawGroups, getStructure, previewDraw, setStageGames } from "../services/tournament/draw.js";
+import { advanceStage, drawGroups, getStructure, previewDraw, revertPlan, revertStage, setStageGames } from "../services/tournament/draw.js";
 import { getGroupDetail, getStageStandings, saveGroupResults, setVisibility, VISIBILITY_LABELS } from "../services/tournament/results.js";
 import {
     addBan, blockApplicant, listApplicationBlocks, listBans, removeBan, unblockApplicant,
@@ -44,6 +44,12 @@ import { can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, sav
 import { getManagerRoleId } from "../services/botManager.js";
 import { allowed, hideForbidden, isMasterLevel } from "./permissionRules.js";
 import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams, setBotCheckInPercent } from "../services/tournament/testMode.js";
+import { recordActivity, listActivity, activityPeople } from "../services/panelActivity.js";
+import { addPenalty, removePenalty, penaltyLabel } from "../services/tournament/penalties.js";
+import { getSubmissionImage, listSubmissions, pendingSubmissionCount, reviewSubmission } from "../services/tournament/submissions.js";
+import { setPrizes } from "../services/tournament/prizes.js";
+import { setMatchdaySettings } from "../services/tournament/matchday.js";
+import { announceWinners, archiveChannels, deleteTournamentChannels, finalStandings, reinstateOnDiscord } from "../tournament/finish.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
 // req.guilds (servers where the user holds the bot manager role); guild routes refuse
@@ -74,6 +80,13 @@ function action(handler) {
         const back = backUrl(req);
         try {
             const result = await handler(req, res);
+            // Staff activity: every change made on the panel, for the Activity page.
+            if (req.user && req.guild) {
+                recordActivity({
+                    guildId: req.guild.id, tournamentId: req.t?.id ?? null, userId: req.user.id, userName: req.user.name,
+                    path: req.originalUrl.split("?")[0], text: req.logText ?? result?.ok ?? "Saved.",
+                }).catch(error => console.error("[panel] Couldn't record activity:", error.message));
+            }
             if (res.headersSent) return;
             res.redirect(withMessage(result?.redirect ?? back, "ok", result?.ok ?? "Saved."));
         } catch (error) {
@@ -113,7 +126,10 @@ function textChannels(guild) {
 
 export function guildRouter(client) {
     const router = express.Router({ mergeParams: true });
-    const log = (req, text) => sendTournamentLog(client, req.guild.id, `🖥️ ${text} (<@${req.user.id}> on the panel)`);
+    const log = (req, text) => {
+        req.logText = text; // also the Activity page entry (see action())
+        return sendTournamentLog(client, req.guild.id, `🖥️ ${text} (<@${req.user.id}> on the panel)`);
+    };
 
     router.use((req, res, next) => {
         const entry = req.guilds.find(g => g.id === req.params.guildId);
@@ -215,6 +231,20 @@ export function guildRouter(client) {
         }
         return { redirect: `${req.baseUrl}/t/${t.id}`, ok: `Tournament created.${channels} Post the sign-up message, then open registration.` };
     }));
+
+    // Staff activity: every change made on the panel, newest first, filterable.
+    router.get("/activity", async (req, res) => {
+        const filter = {
+            tournamentId: Number(req.query.t) || null, userId: /^\d{15,25}$/.test(String(req.query.user ?? "")) ? String(req.query.user) : null,
+            search: String(req.query.q ?? "").trim().slice(0, 100), before: Number(req.query.before) || null,
+        };
+        const [{ rows, more }, people, tournaments] = await Promise.all([
+            listActivity(req.guild.id, filter), activityPeople(req.guild.id), listTournaments(req.guild.id),
+        ]);
+        const mentioned = rows.flatMap(r => [...r.text.matchAll(/<@!?(\d{15,25})>/g)].map(m => m[1]));
+        const names = await memberNames(req.guild, mentioned);
+        res.send(views.activityPage({ ...req.ctx, rows, more, people, tournaments, filter, names }));
+    });
 
     router.get("/bans", async (req, res) => {
         const [bans, blocks] = await Promise.all([listBans(req.guild.id), listApplicationBlocks(req.guild.id)]);
@@ -350,10 +380,10 @@ export function guildRouter(client) {
         try {
             req.t = await requireTournament(req.params.tournamentId, req.guild.id);
             // Counts for the side menu badges (and the overview).
-            const [counts, requests] = await Promise.all([teamCounts(req.t.id), listRosterRequests(req.t.id)]);
+            const [counts, requests, submissions] = await Promise.all([teamCounts(req.t.id), listRosterRequests(req.t.id), pendingSubmissionCount(req.t.id)]);
             req.counts = counts;
             req.requests = requests;
-            req.ctx = { ...req.ctx, nav: { pending: counts.pending, requests: requests.length } };
+            req.ctx = { ...req.ctx, nav: { pending: counts.pending, requests: requests.length, submissions } };
             next();
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
@@ -367,6 +397,7 @@ export function guildRouter(client) {
         res.send(views.overviewPage({
             ctx: req.ctx, t: req.t, counts: req.counts, requestCount: req.requests.length, logChannelId: await getTournamentLogChannel(req.guild.id),
             schedule: await Schedule.scheduleProgress(req.t),
+            final: ["completed", "cancelled"].includes(req.t.status) ? await finalStandings(req.t) : null,
         }));
     });
 
@@ -723,6 +754,44 @@ export function guildRouter(client) {
         log(req, first ? `⏭️ **${team.name}** put first in line to replace a team that misses check-in (${req.t.name})` : `⏭️ **${team.name}** back in the normal waitlist order (${req.t.name})`);
         return { ok: first ? `${team.name} is next in line for a free spot.` : `${team.name} is back in the normal waitlist order.` };
     }));
+    tournament.post("/prizes", (req, res, next) => { req.backPath = "/settings"; next(); }, action(async req => {
+        const places = Object.keys(req.body).map(k => k.match(/^prize_(\d+)$/)?.[1]).filter(Boolean).map(Number).sort((a, b) => a - b);
+        const list = places.length ? Array.from({ length: Math.max(...places) }, (_, i) => req.body[`prize_${i + 1}`] ?? "") : [];
+        await setPrizes(req.t, { total: req.body.total, places: list, extras: req.body.extras, note: req.body.note });
+        log(req, `💰 Prize pool for **${req.t.name}** updated`);
+        return { ok: req.t.info_message_id ? "Prize pool saved. The information message is being updated." : "Prize pool saved." };
+    }));
+    tournament.post("/matchday-settings", (req, res, next) => { req.backPath = "/settings"; next(); }, action(async req => {
+        const games = Object.keys(req.body).map(k => k.match(/^map_(\d+)$/)?.[1]).filter(Boolean).map(Number);
+        const maps = games.length ? Array.from({ length: Math.max(...games) }, (_, i) => req.body[`map_${i + 1}`] ?? "") : undefined;
+        await setMatchdaySettings(req.t, { maps, reminderMinutes: req.body.reminder_minutes });
+        return { ok: "Match day settings saved." };
+    }));
+
+    // ---------- wrapping up a finished tournament ----------
+
+    const overviewBack = (req, res, next) => { req.backPath = ""; next(); };
+    tournament.post("/finish/announce", overviewBack, action(async req => {
+        const result = await announceWinners(client, req.t, req.user.id);
+        req.logText = `🏆 Winners of **${req.t.name}** announced`;
+        return { ok: `Winners announced in #${req.guild.channels.cache.get(result.channelId)?.name ?? "announcements"}. ${result.messaged} captain${result.messaged === 1 ? "" : "s"} messaged; the group and VIP ticket categories were removed.` };
+    }));
+    tournament.post("/finish/archive", overviewBack, action(async req => {
+        await archiveChannels(client, req.t);
+        req.logText = `🗄️ **${req.t.name}**'s channels archived`;
+        return { ok: "Channels archived: everyone can still read them, nobody but staff can post." };
+    }));
+    tournament.post("/finish/delete-channels", overviewBack, action(async req => {
+        const removed = await deleteTournamentChannels(client, req.t);
+        req.logText = `🗑️ **${req.t.name}**'s Discord channels deleted`;
+        return { ok: `Deleted ${removed} channel${removed === 1 ? "" : "s"}. Everything is still here on the panel and can be reinstated.` };
+    }));
+    tournament.post("/finish/reinstate", overviewBack, action(async req => {
+        const result = await reinstateOnDiscord(client, req.t);
+        req.logText = `♻️ **${req.t.name}** reinstated on Discord`;
+        return { ok: `Reinstated on Discord: ${result.created} channel${result.created === 1 ? "" : "s"} created${result.posted.length ? `, posted ${result.posted.join(", ")}` : ""}.` };
+    }));
+
     tournament.post("/checkin-settings", (req, res, next) => { req.backPath = "/settings"; next(); }, action(async req => {
         await setCheckInSettings(req.t, { enabled: req.body.enabled === "1", openHours: req.body.open_hours, windowHours: req.body.window_hours, replaceMinutes: req.body.replace_minutes });
         return { ok: "Check-in settings saved." };
@@ -759,7 +828,10 @@ export function guildRouter(client) {
 
     tournament.get("/stages/:stageId", async (req, res, next) => {
         try {
-            res.send(views.stagePage({ ctx: req.ctx, t: req.t, stage: await getStageStandings(req.t, req.params.stageId), templates: await listTemplates(req.guild.id) }));
+            const stage = await getStageStandings(req.t, req.params.stageId);
+            const revert = revertPlan(req.t, await getStructure(req.t.id), stage.id);
+            const waiting = await listSubmissions(req.t, { stageId: stage.id });
+            res.send(views.stagePage({ ctx: req.ctx, t: req.t, stage, templates: await listTemplates(req.guild.id), revert, waiting }));
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
             next(error);
@@ -1018,9 +1090,62 @@ export function guildRouter(client) {
             : { redirect: `${req.baseUrl}/draw`, ok: "Tournament completed." };
     }));
 
+    // Undo "Finish stage & advance" (or reopen the finals of a finished tournament).
+    tournament.post("/stages/:stageId/revert", stageBack, action(async req => {
+        const running = await revertStage(req.t, req.params.stageId);
+        log(req, running.kind === "reopen"
+            ? `⏪ **${req.t.name}** reopened: ${running.name} is running again`
+            : `⏪ **${req.t.name}** reverted to ${running.name} (${running.removed.name} cleared)`);
+        return {
+            redirect: `${req.baseUrl}/stages/${running.id}`,
+            ok: running.kind === "reopen" ? `${running.name} is running again. Its group channels are being rebuilt.` : `Back to ${running.name}: its results are as they were and its group channels are being rebuilt.`,
+        };
+    }));
+
+    // ---------- penalties ----------
+
+    tournament.post("/groups/:groupId/penalties", (req, res, next) => { req.backPath = `/groups/${Number(req.params.groupId) || 0}`; next(); }, action(async req => {
+        const p = await addPenalty(req.t, req.params.groupId, {
+            teamId: req.body.team_id, kind: req.body.kind, points: req.body.points, game: req.body.game, reason: req.body.reason,
+        }, req.user.id);
+        const team = await getTeam(req.t.id, p.teamId);
+        log(req, `🟥 Penalty for **${team?.name ?? "a team"}** in ${req.t.name}: ${penaltyLabel(p)} (${p.reason})`);
+        return { ok: `Penalty added: ${team?.name ?? "team"}, ${penaltyLabel(p)}.` };
+    }));
+
+    tournament.post("/penalties/:id/delete", action(async req => {
+        const p = await removePenalty(req.t, req.params.id);
+        const team = await getTeam(req.t.id, p.team_id);
+        log(req, `🟩 Penalty removed from **${team?.name ?? "a team"}** in ${req.t.name}: ${penaltyLabel(p)} (${p.reason})`);
+        return { ok: "Penalty removed." };
+    }));
+
+    // ---------- results sent in by captains ----------
+
+    tournament.get("/submissions/:id/shot", async (req, res) => {
+        const shot = await getSubmissionImage(req.t, req.params.id);
+        if (!shot) return res.status(404).send(views.messagePage("Not found", "That screenshot doesn't exist.", { user: req.user }));
+        res.setHeader("Content-Type", shot.image_mime);
+        res.setHeader("Cache-Control", "private, max-age=3600");
+        res.send(shot.image);
+    });
+
+    tournament.post("/submissions/:id/review", action(async req => {
+        const approve = req.body.action === "approve";
+        const s = await reviewSubmission(req.t, req.params.id, approve, req.user.id, req.body.reason);
+        log(req, `${approve ? "✅" : "❌"} Result from **${s.team?.name ?? "a team"}** for game ${s.game_number} (#${s.placement}, ${s.kills} kills) ${approve ? "approved" : "denied"}${s.reason ? `: ${s.reason}` : ""}`);
+        return { ok: approve ? `Approved: ${s.team?.name} game ${s.game_number} is in the results.` : "Denied. The captain has been told." };
+    }));
+
     tournament.get("/groups/:groupId", async (req, res, next) => {
         try {
-            res.send(views.groupPage({ ctx: req.ctx, t: req.t, detail: await getGroupDetail(req.t, req.params.groupId) }));
+            const detail = await getGroupDetail(req.t, req.params.groupId);
+            const [waiting, recent] = await Promise.all([
+                listSubmissions(req.t, { groupId: detail.group.id }),
+                listSubmissions(req.t, { groupId: detail.group.id, status: null }),
+            ]);
+            const names = await memberNames(req.guild, recent.flatMap(s => [s.submitted_by, s.reviewed_by]));
+            res.send(views.groupPage({ ctx: req.ctx, t: req.t, detail, waiting, recent: recent.filter(s => s.status !== "pending").slice(0, 20), names }));
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
             next(error);

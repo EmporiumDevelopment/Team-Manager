@@ -61,6 +61,27 @@ if (document.querySelector("[data-verify]")) {
     });
 }
 
+// Room info: picking the game fills in that game's map from the tournament's rotation.
+const rotationSelect = document.querySelector("select[data-rotation]");
+const gameInput = document.querySelector("input[data-map-game]");
+if (rotationSelect && gameInput) {
+    const rotation = JSON.parse(rotationSelect.dataset.rotation);
+    gameInput.addEventListener("input", () => {
+        const game = Number(gameInput.value);
+        if (rotation.length && Number.isInteger(game) && game >= 1) rotationSelect.value = rotation[(game - 1) % rotation.length];
+    });
+}
+
+// Penalty form: picking a rule from the rules fills in its penalty and the reason.
+document.addEventListener("change", event => {
+    const preset = event.target.closest?.("select[data-penalty-preset]");
+    if (!preset) return;
+    const form = preset.form;
+    const option = preset.selectedOptions[0];
+    if (option?.dataset.kind) form.querySelector("select[name=kind]").value = option.dataset.kind;
+    if (preset.value) form.querySelector("input[name=reason]").value = preset.value;
+});
+
 // Results grid: live totals per team while typing (placement points + kills).
 const table = document.querySelector("table.results[data-points]");
 if (table) {

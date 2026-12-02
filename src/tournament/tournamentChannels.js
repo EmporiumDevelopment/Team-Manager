@@ -16,7 +16,7 @@ import { addNotice, getDmThread, setDmThread } from "../services/tournament/noti
 // "post" buttons start there. Channels the tournament already has are left alone.
 // The category stays when the tournament is deleted: it holds the server's history.
 
-const LAYOUT = [
+export const LAYOUT = [
     { key: "announce_channel_id", name: "announcements", access: "read", topic: "Registration opening and closing, and tournament news." },
     { key: "info_channel_id", name: "information", access: "read", topic: "How the tournament works." },
     { key: "schedule_channel_id", name: "schedule", access: "read", topic: "Match days and start times." },
@@ -65,7 +65,8 @@ const exists = (guild, id) => Boolean(id && guild.channels.cache.has(id));
 
 // Creates the category and whichever channels are missing. Returns a summary for the
 // panel / command; a missing permission comes back as text rather than an error.
-export async function createTournamentChannels(client, t) {
+// vip: false skips the VIP tickets category (reinstating a finished tournament).
+export async function createTournamentChannels(client, t, { vip = true } = {}) {
     const guild = client.guilds.cache.get(t.guild_id);
     const problem = spaceProblem(guild);
     if (problem) return { created: 0, problem };
@@ -97,7 +98,7 @@ export async function createTournamentChannels(client, t) {
         else saved[channel.key] = made.id;
     }
     if (Object.keys(saved).length) await setChannels(t.id, saved);
-    if (await ensureVipCategory(client, t)) created++;
+    if (vip && await ensureVipCategory(client, t)) created++;
     return { created, problem: null, categoryId: category.id };
 }
 

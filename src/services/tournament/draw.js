@@ -2,6 +2,7 @@ import { q, placeholders, withTransaction, TournamentError } from "./db.js";
 import { planStages, splitIntoGroups } from "./stages.js";
 import { computeStandings, scoringFor, selectQualifiers } from "./scoring.js";
 import { emit } from "./events.js";
+import { penaltiesFor } from "./penalties.js";
 
 // Group draws and stage progression. Drawing plans every stage from the number of
 // accepted teams (see stages.js), fills the first stage's groups at random and starts
@@ -46,6 +47,8 @@ async function clearStructure(conn, tournamentId) {
         await q(conn, `DELETE FROM tournament_group_teams WHERE group_id IN (${placeholders(ids)})`, ids);
         await q(conn, `DELETE FROM tournament_results WHERE group_id IN (${placeholders(ids)})`, ids);
     }
+    await q(conn, "DELETE FROM tournament_penalties WHERE tournament_id = ?", [tournamentId]);
+    await q(conn, "DELETE FROM tournament_result_submissions WHERE tournament_id = ?", [tournamentId]);
     await q(conn, "DELETE FROM tournament_groups WHERE tournament_id = ?", [tournamentId]);
     await q(conn, "DELETE FROM tournament_stages WHERE tournament_id = ?", [tournamentId]);
 }
@@ -181,7 +184,8 @@ export async function advanceStage(tournament, stageId) {
             await q(conn, "UPDATE tournaments SET status = 'completed' WHERE id = ?", [tournament.id]);
             return;
         }
-        const standings = stage.groups.map(g => computeStandings(g.teamIds, results.filter(r => r.group_id === g.id), scoringFor(tournament)));
+        const penalties = await penaltiesFor(groupIds);
+        const standings = stage.groups.map(g => computeStandings(g.teamIds, results.filter(r => r.group_id === g.id), scoringFor(tournament), penalties.filter(p => p.group_id === g.id)));
         const qualifiers = selectQualifiers(standings, stage.advance_per_group, stage.wildcards);
         // Teams that bought a VIP place in the next stage join the qualifiers, spread evenly over its lobbies.
         const vips = (await q(conn, "SELECT id FROM tournament_teams WHERE tournament_id = ? AND vip_stage = ? AND status = 'accepted'",
@@ -197,4 +201,62 @@ export async function advanceStage(tournament, stageId) {
     emit("changed", { tournament: updated });
     if (next) emit("stageReady", { tournament: updated, stageId: next.id });
     return next ?? null;
+}
+
+// What reverting this stage would do, or null when it can't be reverted:
+//   - the running stage (not the first): undo "Finish stage & advance" on the stage
+//     before it. This stage's groups, results, penalties, check-in and submissions go,
+//     and the earlier stage runs again with its results as they were.
+//   - the finals of a finished tournament: reopen them (the tournament runs again).
+export function revertPlan(tournament, stages, stageId) {
+    const index = stages.findIndex(s => s.id === Number(stageId));
+    const stage = stages[index];
+    if (!stage) return null;
+    if (stage.status === "active" && index > 0) return { kind: "back", stage, previous: stages[index - 1] };
+    if (stage.status === "completed" && index === stages.length - 1 && tournament.status === "completed") return { kind: "reopen", stage, previous: stage };
+    return null;
+}
+
+// Reverts a stage (see revertPlan). Returns the stage that's running afterwards.
+export async function revertStage(tournament, stageId) {
+    const stages = await getStructure(tournament.id);
+    const plan = revertPlan(tournament, stages, stageId);
+    if (!plan) {
+        throw new TournamentError("Only the running stage can be reverted (going back to the stage before it), or the finals of a finished tournament.");
+    }
+    const { stage, previous } = plan;
+    let spaces = null;
+    let resultMessageIds = [];
+    await withTransaction(async conn => {
+        if (plan.kind === "reopen") {
+            await q(conn, "UPDATE tournament_stages SET status = 'active' WHERE id = ?", [stage.id]);
+            await q(conn, "UPDATE tournaments SET status = 'in_progress', winners_announced_at = NULL, winners_message_id = NULL WHERE id = ?", [tournament.id]);
+            return;
+        }
+        const ids = stage.groups.map(g => g.id);
+        spaces = {
+            roleIds: stage.groups.map(g => g.role_id).filter(Boolean),
+            channelIds: [...stage.groups.flatMap(groupChannelIds), stage.end_divider_id].filter(Boolean),
+            categoryIds: [stage.category_id].filter(Boolean),
+        };
+        resultMessageIds = stage.groups.map(g => g.results_message_id).filter(Boolean);
+        if (ids.length) {
+            for (const table of ["tournament_results", "tournament_group_teams", "tournament_checkins", "tournament_penalties", "tournament_result_submissions"]) {
+                await q(conn, `DELETE FROM ${table} WHERE group_id IN (${placeholders(ids)})`, ids);
+            }
+        }
+        await q(conn, "DELETE FROM tournament_groups WHERE stage_id = ?", [stage.id]);
+        await q(conn, `
+            UPDATE tournament_stages SET status = 'pending', category_id = NULL, end_divider_id = NULL,
+                checkin_status = 'none', checkin_text = NULL, checkin_deadline = NULL
+            WHERE id = ?
+        `, [stage.id]);
+        await q(conn, "UPDATE tournament_stages SET status = 'active' WHERE id = ?", [previous.id]);
+    });
+    const updated = { ...tournament, status: "in_progress", ...(plan.kind === "reopen" ? { winners_announced_at: null, winners_message_id: null } : {}) };
+    if (spaces) emit("spacesObsolete", { tournament: updated, spaces, resultMessageIds });
+    emit("changed", { tournament: updated });
+    // The stage that runs again gets its group roles and channels back.
+    emit("stageRestored", { tournament: updated, stageId: previous.id });
+    return { ...previous, status: "active", kind: plan.kind, removed: plan.kind === "back" ? stage : null };
 }

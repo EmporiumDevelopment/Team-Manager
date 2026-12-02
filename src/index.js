@@ -20,6 +20,7 @@ import { startTournamentScheduler } from './tournament/scheduler.js';
 import { attachCheckIn, isCheckInInteraction, handleCheckInInteraction } from './tournament/checkin.js';
 import { isCaptainTransferInteraction, handleCaptainTransferInteraction } from './tournament/captainTransfer.js';
 import { isVipInteraction, handleVipInteraction } from './tournament/vipTickets.js';
+import { isResultSubmitInteraction, handleResultSubmitInteraction } from './tournament/resultSubmit.js';
 import { startPanel } from './panel/server.js';
 import { revokeUserSessions } from './panel/auth.js';
 import { getManagerRoleId } from './services/botManager.js';
@@ -152,6 +153,16 @@ client.on(Events.InteractionCreate, async interaction => {
         } catch (error) {
             console.error("Error handling check-in:", error);
             return safeReply(interaction, "Something went wrong checking in. The error has been logged.");
+        }
+    }
+
+    // Captains sending a game result (button in the group's results channel, then its form)
+    if ((interaction.isButton() || interaction.isModalSubmit()) && isResultSubmitInteraction(interaction.customId)) {
+        try {
+            return await handleResultSubmitInteraction(interaction);
+        } catch (error) {
+            console.error("Error handling result submission:", error);
+            return safeReply(interaction, "Something went wrong sending your result. The error has been logged.");
         }
     }
 

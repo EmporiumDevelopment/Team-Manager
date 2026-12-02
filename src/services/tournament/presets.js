@@ -52,21 +52,9 @@ export function presetInfo(t) {
         "> • 1.1x Zone speed and damage",
         "> • 2x Loot",
         "> • No sound visualisation",
-        "",
-        "__**PRIZEPOOL [total]**__",
-        "> 🥇 **[1st]**",
-        "> 🥈 **[2nd]**",
-        "> 🥉 **[3rd]**",
-        "> *MVP of the Grand final - [prize]*",
-        "> Prizepool will be paid out via PayPal to the winners within two weeks after the Grand final!",
-        "",
-        "__**VIP-SLOTS**__",
-        "> `[price] for Group stage`",
-        "> `[price] for Quarter finals`",
-        "> `[price] for Semi finals`",
-        "> `[price] for Finals`",
-        "> *Press **Buy VIP slot** on the VIP message to open a ticket - first come, first served!*",
     ].join("\n");
+    // The prize pool and VIP slot prices are added below this text from Settings and
+    // VIP slots (see tournament/discord.js), so they never go out of date.
 }
 
 export const MESSAGE_KINDS = {

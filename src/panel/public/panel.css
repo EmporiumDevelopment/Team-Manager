@@ -88,7 +88,8 @@ button.link span { font-size: .85rem; }
 /* ---------- layout ---------- */
 main { max-width: 1240px; margin: 0 auto; padding: 2.2rem 2.5rem 5rem; }
 .with-nav { display: flex; align-items: flex-start; }
-.with-nav main { flex: 1; min-width: 0; margin: 0; }
+/* Pages with the side menu use the whole screen width (1080p to 4K), with padding that grows with it. */
+.with-nav main { flex: 1; min-width: 0; margin: 0; max-width: none; padding: 2.2rem clamp(1.5rem, 2.5vw, 4rem) 5rem; }
 .crumbs { font-size: .8rem; color: var(--faint); margin-bottom: 1.4rem; }
 .crumbs a { color: var(--muted); text-decoration: none; }
 .crumbs a:hover { color: var(--text); }
@@ -121,7 +122,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 2.2rem 2.5rem 5rem; }
 }
 
 @media (max-width: 860px) {
-    main { padding: 1.4rem 1.1rem 4rem; }
+    main, .with-nav main { padding: 1.4rem 1.1rem 4rem; }
     .with-nav { flex-direction: column; }
     .sidenav {
         position: static; width: 100%; height: auto; border-right: none; border-bottom: 1px solid var(--line);
@@ -146,8 +147,15 @@ main { max-width: 1240px; margin: 0 auto; padding: 2.2rem 2.5rem 5rem; }
 .center h1 { justify-content: center; }
 .split { display: flex; gap: 1rem; align-items: flex-start; }
 .grow { flex: 1; min-width: 0; }
-.side { width: 340px; flex-shrink: 0; }
+.side { width: clamp(320px, 24vw, 520px); flex-shrink: 0; }
 @media (max-width: 1060px) { .split { flex-direction: column; align-items: stretch; } .side { width: 100%; } }
+/* A stack of cards that becomes two (or three) columns on wide screens. */
+.card-columns { column-gap: 1rem; }
+.card-columns > * { break-inside: avoid; }
+@media (min-width: 1700px) { .grow.card-columns { columns: 2; } }
+@media (min-width: 2800px) { .grow.card-columns { columns: 3; } }
+/* The side column's cards flow into two columns only when there's plenty of room. */
+@media (min-width: 2400px) { .side.card-columns { width: clamp(640px, 30vw, 960px); columns: 2; } }
 .row-between { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .row-between h1, .row-between h2 { margin-bottom: 0; }
 .row-between + * { margin-top: 1.4rem; }
@@ -402,3 +410,35 @@ ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
 .staff-row summary { cursor: pointer; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .staff-row[open] summary { margin-bottom: 12px; }
 .staff-row form + form { margin-top: 10px; }
+
+/* activity log */
+.nowrap { white-space: nowrap; }
+.filters { margin-top: 0; margin-bottom: 1rem; }
+.filters input { max-width: 320px; }
+
+/* captain result submissions */
+.submission { display: flex; gap: 1rem; align-items: flex-start; padding: .9rem 0; border-top: 1px solid var(--line); }
+.submission:first-of-type { border-top: none; padding-top: .2rem; }
+.submission p { margin: 0 0 .35rem; }
+.submission .shot img { width: 168px; max-height: 110px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
+.submission .actions { margin-top: .5rem; }
+.submission .inline-form { margin-top: 0; }
+.flash.small { padding: .45rem .7rem; font-size: .8rem; margin: .3rem 0; }
+@media (max-width: 760px) { .submission { flex-direction: column; } }
+
+/* penalties */
+.penalty { color: var(--red); font: 600 .75rem/1 var(--mono); margin-left: .3rem; cursor: help; }
+tr.dq td { color: var(--faint); }
+.penalty-form { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+
+/* prize pool */
+.prize-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+
+/* wrapping up a finished tournament */
+.wrapup { list-style: none; padding: 0; margin: 1.2rem 0 0; }
+.wrapup li { display: flex; gap: .75rem; padding: .9rem 0; border-top: 1px solid var(--line); }
+.wrapup li .icon { color: var(--faint); margin-top: .2rem; flex-shrink: 0; }
+.wrapup li.done .icon { color: var(--green); }
+.wrapup li p { margin: .25rem 0 .6rem; }
+.wrapup-discord { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.wrapup-discord p { margin: 0; max-width: 70ch; }

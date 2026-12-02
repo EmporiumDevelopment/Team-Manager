@@ -2,6 +2,7 @@ import { q, placeholders, withTransaction, TournamentError } from "./db.js";
 import { computeStandings, scoringFor } from "./scoring.js";
 import { getStructure } from "./draw.js";
 import { emit } from "./events.js";
+import { penaltiesFor } from "./penalties.js";
 
 // Results entry and standings. Each stage has a visibility: private (admins only),
 // pending (ready, waiting to be published) or public (posted to Discord).
@@ -21,8 +22,9 @@ export async function getGroupDetail(tournament, groupId) {
         if (!group) continue;
         const results = await q(null, "SELECT * FROM tournament_results WHERE group_id = ?", [group.id]);
         const teams = await teamsById(tournament.id);
-        const standings = computeStandings(group.teamIds, results, scoringFor(tournament)).map(row => ({ ...row, team: teams.get(row.teamId) }));
-        return { stage, group, results, standings, teams: group.teamIds.map(id => teams.get(id)) };
+        const penalties = await penaltiesFor([group.id]);
+        const standings = computeStandings(group.teamIds, results, scoringFor(tournament), penalties).map(row => ({ ...row, team: teams.get(row.teamId) }));
+        return { stage, group, results, standings, penalties, teams: group.teamIds.map(id => teams.get(id)) };
     }
     throw new TournamentError("Group not found.");
 }
@@ -76,10 +78,12 @@ export async function getStageStandings(tournament, stageId) {
     const groupIds = stage.groups.map(g => g.id);
     const results = groupIds.length ? await q(null, `SELECT * FROM tournament_results WHERE group_id IN (${placeholders(groupIds)})`, groupIds) : [];
     const teams = await teamsById(tournament.id);
+    const penalties = await penaltiesFor(groupIds);
     stage.groups = stage.groups.map(g => ({
         ...g,
         resultCount: results.filter(r => r.group_id === g.id).length,
-        standings: computeStandings(g.teamIds, results.filter(r => r.group_id === g.id), scoringFor(tournament)).map(row => ({ ...row, team: teams.get(row.teamId) })),
+        standings: computeStandings(g.teamIds, results.filter(r => r.group_id === g.id), scoringFor(tournament), penalties.filter(p => p.group_id === g.id))
+            .map(row => ({ ...row, team: teams.get(row.teamId) })),
     }));
     return stage;
 }

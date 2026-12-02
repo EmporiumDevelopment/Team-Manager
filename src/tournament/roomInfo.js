@@ -3,13 +3,14 @@ import { getStructure } from "../services/tournament/draw.js";
 import { groupLabel } from "../services/tournament/groupNames.js";
 import { TournamentError } from "../services/tournament/db.js";
 import { sendTournamentLog } from "./log.js";
+import { MAPS, mapForGame } from "../services/tournament/matchday.js";
 
 // Room details for a group's game, posted by the room host from the panel into the
 // group's announcements channel with a ping for the group's captains.
 //
 // roomInfoEmbed() is the template: replace it with the club's own design.
 
-export const MAPS = ["Erangel", "Miramar", "Sanhok", "Vikendi", "Livik", "Rondo", "Karakin", "Nusa"];
+export { MAPS };
 const COLOUR = 0x9D00FF;
 
 export function roomInfoEmbed({ t, stage, group, game, roomId, password, map, startsAt, note }) {
@@ -46,7 +47,8 @@ export async function postRoomInfo(client, t, stageId, data, postedBy) {
     if (!roomId || roomId.length > 30) throw new TournamentError("Enter the room ID (up to 30 characters).");
     if (password.length > 30) throw new TournamentError("The password can be at most 30 characters.");
     if (note.length > 1000) throw new TournamentError("The note can be at most 1000 characters.");
-    const map = MAPS.includes(data.map) ? data.map : null;
+    // An empty map means "the rotation's map for this game" (Settings → Match day).
+    const map = MAPS.includes(data.map) ? data.map : (data.map === "none" ? null : mapForGame(t, game));
 
     const channelId = group.room_channel_id || group.announce_channel_id;
     const channel = channelId ? await client.channels.fetch(channelId).catch(() => null) : null;

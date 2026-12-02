@@ -8,6 +8,9 @@ import { ignHasTag } from "../services/tournament/rules.js";
 import { MESSAGE_KINDS, MESSAGE_LIMIT } from "../services/tournament/presets.js";
 import { icon } from "./icons.js";
 import { ROLES as SCHEDULE_ROLES, dayTitle, formatClock, formatDay, gameTimes, streamSite } from "../services/tournament/schedule.js";
+import { PENALTY_KINDS, PENALTY_PRESETS, penaltyLabel } from "../services/tournament/penalties.js";
+import { MAPS, MAX_ROTATION, mapRotation } from "../services/tournament/matchday.js";
+import { MAX_PRIZE_PLACES, ordinal, prizeExtras, prizePlaces } from "../services/tournament/prizes.js";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -74,6 +77,7 @@ ${navLink(base(guild), "trophy", "Tournaments", active === "tournaments")}
 ${navLink(`${base(guild)}/bans`, "prohibit", "Ban list", active === "bans")}
 ${navLink(`${base(guild)}/sheets`, "squares-four", "Results sheets", active === "sheets")}
 ${navLink(`${base(guild)}/settings`, "gear-six", "Settings", active === "settings")}
+${navLink(`${base(guild)}/activity`, "clock-counter-clockwise", "Staff activity", active === "activity")}
 ${navLink(`${base(guild)}/staff`, "crown", "Staff", active === "staff")}`;
 }
 
@@ -85,11 +89,12 @@ function tournamentNav(guild, t, active, nav = {}) {
 ${navLink(url, "squares-four", "Overview", active === "overview")}
 ${navLink(`${url}/teams`, "users-three", "Registrations", active === "teams", count(nav.pending))}
 ${navLink(`${url}/requests`, "pencil-simple-line", "Roster changes", active === "requests", count(nav.requests))}
-${navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups")}
+${navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups", count(nav.submissions))}
 ${navLink(`${url}/calendar`, "calendar-blank", "Schedule", active === "calendar")}
 ${navLink(`${url}/vip`, "star", "VIP slots", active === "vip")}
 ${navLink(`${url}/messages`, "chat-circle-text", "Discord messages", active === "messages")}
 ${navLink(`${url}/settings`, "gear-six", "Settings", active === "settings")}
+${navLink(`${base(guild)}/activity?t=${t.id}`, "clock-counter-clockwise", "Staff activity", active === "activity")}
 ${t.test_mode ? navLink(`${url}/test`, "list-checks", "Test tools", active === "test") : ""}`;
 }
 
@@ -134,21 +139,34 @@ function channelSelect(name, channels, selected, { required = true, empty = "Pic
 }
 
 export function guildHomePage({ user, guild, flash, tournaments }) {
-    const rows = tournaments.map(t => `<tr>
+    // Running and upcoming tournaments first; finished ones are kept under History, where
+    // they can still be opened, reviewed and reinstated on Discord.
+    const finished = t => ["completed", "cancelled"].includes(t.status);
+    const row = t => `<tr>
   <td><a href="${base(guild, t)}">${h(t.name)}</a>${t.test_mode ? ` ${badge("Test", "wait")}` : ""}</td>
-  <td>${badge(STATUS_LABELS[t.status], t.status)}</td>
+  <td>${badge(STATUS_LABELS[t.status], t.status)}${finished(t) && t.archived_at ? ` ${badge("Archived", "draft")}` : ""}${finished(t) && !t.discord_category_id ? ` ${badge("Not on Discord", "draft")}` : ""}</td>
   <td>${h(t.accepted_count)}/${h(t.max_teams)}</td>
   <td class="muted">${fmtDate(t.created_at)}</td>
-</tr>`).join("");
+</tr>`;
+    const current = tournaments.filter(t => !finished(t));
+    const history = tournaments.filter(finished);
+    const rows = current.map(row).join("");
+    const historyCard = history.length ? `<section class="card"><h2>History</h2>
+  <p class="muted small">Finished tournaments stay here with their teams, results and standings. Open one to review it, or bring its channels back with <b>Reinstate on Discord</b> on its overview.</p>
+  <div class="scroll"><table><thead><tr><th>Name</th><th>Status</th><th>Teams</th><th>Created</th></tr></thead><tbody>${history.map(row).join("")}</tbody></table></div>
+</section>` : "";
     return layout({
         title: guild.name, user, guild, flash,
         crumbs: [[guild.name]],
         nav: guildNav(guild, "tournaments"),
         body: `<h1>Tournaments</h1>
 <div class="split">
-<section class="card grow">
-  ${tournaments.length ? `<table><thead><tr><th>Name</th><th>Status</th><th>Teams</th><th>Created</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">No tournaments yet. Create one to get started.</p>`}
+<div class="grow">
+<section class="card">
+  ${current.length ? `<div class="scroll"><table><thead><tr><th>Name</th><th>Status</th><th>Teams</th><th>Created</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">${history.length ? "No tournament is running. Create the next one to get started." : "No tournaments yet. Create one to get started."}</p>`}
 </section>
+${historyCard}
+</div>
 <section class="card side">
   <h2>New tournament</h2>
   <form method="post" action="/g/${h(guild.id)}/tournaments" class="stack">
@@ -163,6 +181,46 @@ export function guildHomePage({ user, guild, flash, tournaments }) {
   <p class="muted small">Rules and information start from a preset you can edit. More settings are in the tournament's Settings.</p>
 </section></div>`,
     });
+}
+
+// Discord-style log text for the panel: mentions become names, **bold** stays bold.
+function logHtml(text, guild, names) {
+    return h(text)
+        .replace(/&lt;@!?(\d{15,25})&gt;/g, (m, id) => h(names.get(id) ?? `@${id}`))
+        .replace(/&lt;@&amp;(\d{15,25})&gt;/g, (m, id) => `@${h(guild.roles?.cache?.get(id)?.name ?? "role")}`)
+        .replace(/&lt;#(\d{15,25})&gt;/g, (m, id) => `#${h(guild.channels?.cache?.get(id)?.name ?? "channel")}`)
+        .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+}
+
+export function activityPage({ user, guild, flash, rows, more, people, tournaments, filter, names }) {
+    const tournamentName = new Map(tournaments.map(t => [t.id, t.name]));
+    const query = extra => {
+        const params = new URLSearchParams();
+        if (filter.tournamentId) params.set("t", filter.tournamentId);
+        if (filter.userId) params.set("user", filter.userId);
+        if (filter.search) params.set("q", filter.search);
+        for (const [k, v] of Object.entries(extra)) params.set(k, v);
+        return `${base(guild)}/activity?${params}`;
+    };
+    const list = rows.map(r => `<tr>
+  <td class="muted nowrap">${h(fmtDate(Number(r.created_at)))}</td>
+  <td class="nowrap">${h(r.user_name ?? r.user_id)}</td>
+  <td>${r.tournament_id ? `<a href="${base(guild)}/t/${h(r.tournament_id)}">${h(tournamentName.get(r.tournament_id) ?? `#${r.tournament_id}`)}</a>` : `<span class="muted">Server</span>`}</td>
+  <td>${logHtml(r.text.replace(/^\S+\s/u, m => (/[\p{Extended_Pictographic}]/u.test(m) ? "" : m)), guild, names)}</td>
+</tr>`).join("");
+    const body = `<h1>Staff activity</h1>
+<section class="card">
+  <form method="get" action="${base(guild)}/activity" class="inline-form filters">
+    <select name="t"><option value="">All tournaments</option>${tournaments.map(t => `<option value="${t.id}"${t.id === filter.tournamentId ? " selected" : ""}>${h(t.name)}</option>`).join("")}</select>
+    <select name="user"><option value="">Everyone</option>${people.map(p => `<option value="${h(p.user_id)}"${p.user_id === filter.userId ? " selected" : ""}>${h(p.user_name ?? p.user_id)} (${h(p.n)})</option>`).join("")}</select>
+    <input name="q" value="${h(filter.search)}" placeholder="Search, e.g. a team name" maxlength="100">
+    <button>Filter</button>${filter.tournamentId || filter.userId || filter.search ? ` <a class="button" href="${base(guild)}/activity">Clear</a>` : ""}
+  </form>
+  <p class="muted small">Every change made on the panel, newest first: who did it, when, and in which tournament.</p>
+  ${rows.length ? `<div class="scroll"><table class="compact"><thead><tr><th>When</th><th>Who</th><th>Tournament</th><th>What</th></tr></thead><tbody>${list}</tbody></table></div>` : `<p class="muted">Nothing found.</p>`}
+  ${more ? `<p><a class="button" href="${h(query({ before: rows.at(-1).id }))}">Older</a></p>` : ""}
+</section>`;
+    return layout({ title: "Staff activity", user, guild, flash, crumbs: [[guild.name, base(guild)], ["Staff activity"]], nav: guildNav(guild, "activity"), body });
 }
 
 export function guildSettingsPage({ user, guild, flash, logChannelId, logProblem = null, channels }) {
@@ -590,12 +648,54 @@ const NEXT_STEPS = {
     registration: "Teams are signing up. Verify them under Registrations and review roster changes.",
     closed: "Registration is closed. Draw the groups under Groups & results when you're ready.",
     in_progress: "The tournament is running. Enter results under Groups & results.",
-    completed: "This tournament is finished.",
+    completed: "This tournament is finished. Announce the winners, then archive its channels.",
     cancelled: "This tournament was cancelled.",
 };
 
-export function overviewPage({ ctx, t, counts, requestCount, logChannelId, schedule }) {
+// Finished tournament: the final standings, then announce winners → archive → (delete).
+function wrapUpCard(ctx, t, final) {
     const url = base(ctx.guild, t);
+    const prizes = prizePlaces(t);
+    const onDiscord = Boolean(t.discord_category_id && ctx.guild.channels?.cache?.has(t.discord_category_id));
+    const podium = final?.rows.length
+        ? `<div class="scroll"><table class="compact"><thead><tr><th>#</th><th>Team</th><th>Total</th><th>Prize</th></tr></thead><tbody>${final.rows.slice(0, Math.max(3, prizes.filter(Boolean).length)).map((row, i) => `<tr>
+  <td>${h(ordinal(i + 1))}</td><td>${h(row.team?.name ?? "?")} <span class="muted">[${h(row.team?.tag ?? "")}]</span>${row.dq ? ` ${badge("DQ", "bad")}` : ""}</td><td><b>${h(row.total)}</b></td><td>${h(prizes[i] || "—")}</td></tr>`).join("")}</tbody></table></div>`
+        : `<p class="muted">${t.status === "cancelled" ? "This tournament was cancelled before it finished." : "No final standings."}</p>`;
+    const step = (done, title, text, form) => `<li class="${done ? "done" : ""}">${icon(done ? "check-circle" : "circle-dashed")}<div><b>${h(title)}</b><p class="muted small">${text}</p>${form}</div></li>`;
+    const post = (path, label, { kind = "", confirm = "" } = {}) => `<form method="post" action="${url}/finish/${path}"${confirm ? ` data-confirm="${h(confirm)}"` : ""}><button class="${kind}">${h(label)}</button></form>`;
+    const steps = t.status === "completed" ? `<ul class="wrapup">
+  ${step(t.winners_announced_at, "Announce the winners",
+        `Posts the podium${prizes.some(Boolean) ? " and prizes" : ""} in the announcements channel${t.announce_channel_id ? "" : " (none set: pick one in Settings)"}, messages the winning captains, and removes the group and VIP ticket categories. The main category stays.${t.winners_announced_at ? ` Announced ${h(formatTime(t.winners_announced_at))}.` : ""}`,
+        onDiscord ? post("announce", t.winners_announced_at ? "Announce again" : "Announce winners", { kind: t.winners_announced_at ? "" : "primary", confirm: t.winners_announced_at ? "Post the winners announcement again (and ping)?" : "Announce the winners now? Captains are pinged and the group and VIP ticket channels are removed." }) : "")}
+  ${step(t.archived_at && onDiscord, "Archive the channels",
+        `Everyone can still read the tournament's channels, but only staff can post. Captains' private message threads are locked.${t.archived_at ? ` Archived ${h(formatTime(t.archived_at))}.` : ""}`,
+        onDiscord ? post("archive", t.archived_at ? "Archive again" : "Archive channels") : "")}
+</ul>` : "";
+    return `<section class="card">
+  <h2>${t.status === "completed" ? "Final standings" : "Cancelled"}</h2>
+  ${podium}
+  ${steps}
+  <div class="row-between wrapup-discord">
+    <p class="muted small">${onDiscord ? "The tournament's channels are on Discord. Deleting them keeps everything here on the panel." : "The tournament isn't on Discord any more. Everything is still here: reinstating brings back its category with the rules, information, schedule, standings and winners."}</p>
+    <div class="actions">${onDiscord
+        ? post("delete-channels", "Delete Discord channels", { kind: "danger", confirm: `Delete ${t.name}'s category and channels on Discord? Their message history is lost, but the tournament stays on the panel and can be reinstated.` })
+        : post("reinstate", "Reinstate on Discord", { kind: "primary", confirm: "Create the tournament's category and channels again and repost its messages?" })}</div>
+  </div>
+</section>`;
+}
+
+export function overviewPage({ ctx, t, counts, requestCount, logChannelId, schedule, final = null }) {
+    const url = base(ctx.guild, t);
+    if (["completed", "cancelled"].includes(t.status)) {
+        const body = `<div class="row-between"><h1>${h(t.name)} ${badge(STATUS_LABELS[t.status], t.status)}</h1>${statusActions(ctx.guild, t)}</div>
+<div class="stats">
+  <a href="${url}/teams?tab=accepted"><b>${counts.accepted}</b><span>teams played</span></a>
+  <a href="${url}/draw"><b>${h(final?.stage?.name ?? "—")}</b><span>final stage</span></a>
+  <a href="${base(ctx.guild)}/activity?t=${t.id}"><b>Log</b><span>staff activity</span></a>
+</div>
+${wrapUpCard(ctx, t, final)}`;
+        return tournamentLayout({ ctx, t, active: "overview", title: "Overview", crumb: [], body });
+    }
     const check = (done, label, href) => `<li class="${done ? "done" : ""}">${icon(done ? "check-circle" : "circle-dashed")}<a href="${href}">${h(label)}</a></li>`;
     const body = `<div class="row-between"><h1>${h(t.name)} ${badge(STATUS_LABELS[t.status], t.status)}</h1>${statusActions(ctx.guild, t)}</div>
 <div class="stats">
@@ -616,6 +716,7 @@ export function overviewPage({ ctx, t, counts, requestCount, logChannelId, sched
   ${check(t.signup_message_id, "Sign-up message posted", `${url}/messages`)}
   ${check(t.rules_message_id, "Rules posted", `${url}/messages`)}
   ${check(t.info_message_id, "Information posted", `${url}/messages`)}
+  ${check(t.prize_total || prizePlaces(t).some(Boolean) || prizeExtras(t).length, "Prize pool set", `${url}/settings#prizes`)}
   ${check(t.results_channel_id, "Results channel set", `${url}/settings`)}
   ${check(t.captain_role_id, "Captain role set", `${url}/settings`)}
   ${check(logChannelId, "Tournament logs channel set", `${base(ctx.guild)}/settings`)}
@@ -820,9 +921,9 @@ ${stageList}`;
 
 function standingsTable(standings, games) {
     const head = `<tr><th>#</th><th>Team</th>${Array.from({ length: games }, (_, i) => `<th>G${i + 1}</th>`).join("")}<th>WWCD</th><th>Place pts</th><th>Kills</th><th>Total</th></tr>`;
-    const rows = standings.map(row => `<tr>
-  <td>${row.rank}</td><td>${h(row.team?.name)}</td>
-  ${Array.from({ length: games }, (_, i) => { const g = row.byGame[i + 1]; return `<td class="muted">${g ? `#${g.placement} · ${g.kills}k` : "—"}</td>`; }).join("")}
+    const rows = standings.map(row => `<tr${row.dq ? ` class="dq"` : ""}>
+  <td>${row.rank}</td><td>${h(row.team?.name)}${row.dq ? ` ${badge("DQ", "bad")}` : ""}${row.penalty && !row.dq ? ` <span class="penalty" title="${h(row.penalties.map(p => `${penaltyLabel(p)}: ${p.reason}`).join("; "))}">-${h(row.penalty)}</span>` : ""}</td>
+  ${Array.from({ length: games }, (_, i) => { const g = row.byGame[i + 1]; return `<td class="muted">${g ? `${g.voided ? "<s>" : ""}#${g.placement} · ${g.kills}k${g.voided ? "</s>" : ""}` : "—"}</td>`; }).join("")}
   <td>${row.wins}</td><td>${row.placementPoints}</td><td>${row.kills}</td><td><b>${row.total}</b></td>
 </tr>`).join("");
     return `<div class="scroll"><table class="compact">${head}${rows}</table></div>`;
@@ -863,7 +964,24 @@ function sheetsCard(ctx, t, stage, templates) {
 </section>`;
 }
 
-export function stagePage({ ctx, t, stage, templates = [] }) {
+// Undo "Finish stage & advance" (the running stage), or reopen a finished tournament's finals.
+function revertCard(ctx, t, stage, revert) {
+    if (!revert) return "";
+    const url = `${base(ctx.guild, t)}/stages/${stage.id}/revert`;
+    const text = revert.kind === "reopen"
+        ? `Reopens ${h(stage.name)}: the tournament runs again, the group channels and captain roles come back and results can be changed.${t.winners_announced_at ? " The winners announcement already posted stays on Discord." : ""}`
+        : `Goes back to <b>${h(revert.previous.name)}</b> as it was when it finished: its results, penalties and standings are kept and its group channels come back. Everything in ${h(stage.name)} (groups, results, check-in, penalties, submitted results) and its channels is removed. Use it after finishing a stage by mistake or to fix a result there, then finish it again.`;
+    const confirm = revert.kind === "reopen"
+        ? `Reopen ${stage.name}? The tournament goes back to in progress.`
+        : `Go back to ${revert.previous.name}? ${stage.name}'s groups, results and channels are deleted.`;
+    return `<section class="card">
+  <div class="row-between"><h2>${revert.kind === "reopen" ? "Reopen the finals" : "Revert this stage"}</h2>
+  <form method="post" action="${url}" data-confirm="${h(confirm)}"><button class="danger">${revert.kind === "reopen" ? `Reopen ${h(stage.name)}` : `Back to ${h(revert.previous.name)}`}</button></form></div>
+  <p class="muted small">${text}</p>
+</section>`;
+}
+
+export function stagePage({ ctx, t, stage, templates = [], revert = null, waiting = [] }) {
     const url = base(ctx.guild, t);
     const visibility = `<form method="post" action="${url}/stages/${stage.id}/visibility" class="inline-form">
   <select name="visibility">${Object.entries(VISIBILITY_LABELS).map(([v, label]) => `<option value="${v}"${v === stage.results_visibility ? " selected" : ""}>${h(label)}</option>`).join("")}</select>
@@ -874,23 +992,91 @@ export function stagePage({ ctx, t, stage, templates = [] }) {
         ? `<form method="post" action="${url}/stages/${stage.id}/advance" data-confirm="Finish ${h(stage.name)}? Qualifiers are drawn into the next stage and results here lock.">
   <button class="primary">Finish stage &amp; advance</button></form>`
         : "";
-    const groups = stage.groups.map(g => `<section class="card">
-  <div class="row-between"><h2>${groupDot(stage, g)}${h(groupLabel(stage, g))} <span class="muted small">${g.resultCount}/${g.teamIds.length * stage.games} results</span></h2>
-  ${stage.status === "active" ? `<a class="button" href="${url}/groups/${g.id}">Enter results</a>` : ""}</div>
+    const groups = stage.groups.map(g => {
+        const sent = waiting.filter(s => s.group_id === g.id).length;
+        return `<section class="card">
+  <div class="row-between"><h2>${groupDot(stage, g)}${h(groupLabel(stage, g))} <span class="muted small">${g.resultCount}/${g.teamIds.length * stage.games} results</span>${sent ? ` ${badge(`${sent} sent in`, "pending")}` : ""}</h2>
+  <a class="button" href="${url}/groups/${g.id}">${stage.status === "active" ? (sent ? "Review & enter results" : "Enter results") : "View"}</a></div>
   ${standingsTable(g.standings, stage.games)}
-</section>`).join("");
+</section>`;
+    }).join("");
     const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${stage.status === "active" ? `<a class="button" href="${url}/stages/${stage.id}/room">Room info</a><a class="button" href="${url}/stages/${stage.id}/checkin">Check-in${stage.checkin_status === "open" ? " (open)" : ""}</a>` : ""}${gamesForm}${visibility}${advance}</div></div>
 <p class="muted small">Visibility: <b>${h(VISIBILITY_LABELS[stage.results_visibility])}</b>. Public standings are posted to the results channel${t.results_channel_id ? "" : ` (none set yet: pick one in <a href="${url}/settings">Settings</a>)`} and update when you save results. Top ${h(stage.advance_per_group || "—")} per group${stage.wildcards ? ` + ${h(stage.wildcards)} wildcards` : ""} advance.</p>
+${groups}
 ${spaceCard(ctx, t, stage)}
 ${teamListCard(ctx, t, stage)}
 ${sheetsCard(ctx, t, stage, templates)}
-${groups}`;
+${revertCard(ctx, t, stage, revert)}`;
     return tournamentLayout({ ctx, t, active: "groups", title: stage.name, crumb: [["Groups & results", `${url}/draw`], [stage.name]], body });
 }
 
-export function groupPage({ ctx, t, detail }) {
+// Results captains sent in from Discord, waiting for staff (newest first).
+function submissionsCard(ctx, t, detail, waiting, recent, names) {
+    const url = base(ctx.guild, t);
+    const live = detail.stage.status === "active";
+    const entered = (teamId, game) => detail.results.find(r => r.team_id === teamId && r.game_number === game);
+    const pending = waiting.map(s => {
+        const current = entered(s.team_id, s.game_number);
+        const clash = detail.results.find(r => r.game_number === s.game_number && r.placement === s.placement && r.team_id !== s.team_id);
+        const clashTeam = clash ? detail.teams.find(team => team?.id === clash.team_id)?.name : null;
+        return `<div class="submission">
+  <a href="${url}/submissions/${s.id}/shot" target="_blank" rel="noopener" class="shot"><img src="${url}/submissions/${s.id}/shot" alt="Screenshot from ${h(s.team_name)}" loading="lazy"></a>
+  <div class="grow">
+    <p><b>${h(s.team_name)}</b> <span class="muted">[${h(s.team_tag)}]</span> · Game ${h(s.game_number)} · <b>#${h(s.placement)}</b> · ${h(s.kills)} kill${s.kills === 1 ? "" : "s"}</p>
+    <p class="muted small">Sent by ${h(names.get(s.submitted_by) ?? s.submitted_by)} ${h(formatTime(s.created_at))}${current ? ` · already entered: #${h(current.placement)}, ${h(current.kills)} kills (approving replaces it)` : ""}</p>
+    ${clashTeam ? `<p class="flash err small">${h(clashTeam)} is already #${h(s.placement)} in game ${h(s.game_number)}. Fix the grid below first, or deny this one.</p>` : ""}
+    ${live ? `<div class="actions">
+      <form method="post" action="${url}/submissions/${s.id}/review"><input type="hidden" name="action" value="approve"><button class="primary">Approve</button></form>
+      <form method="post" action="${url}/submissions/${s.id}/review" class="inline-form"><input type="hidden" name="action" value="deny"><input name="reason" maxlength="300" placeholder="Why (sent to the captain)"><button class="danger">Deny</button></form>
+    </div>` : ""}
+  </div>
+</div>`;
+    }).join("");
+    const STATES = { approved: ["Approved", "ok"], denied: ["Denied", "bad"], superseded: ["Replaced", "draft"] };
+    const history = recent.length ? `<details><summary class="muted small">Checked earlier (${recent.length})</summary>
+  <div class="scroll"><table class="compact"><thead><tr><th>Team</th><th>Game</th><th>Result</th><th></th><th>By</th><th>Screenshot</th></tr></thead><tbody>${recent.map(s => `<tr>
+    <td>${h(s.team_name)}</td><td>${h(s.game_number)}</td><td>#${h(s.placement)} · ${h(s.kills)}k</td>
+    <td>${badge(...(STATES[s.status] ?? [s.status, "draft"]))}${s.reason ? ` <span class="muted small">${h(s.reason)}</span>` : ""}</td>
+    <td class="muted">${h(s.reviewed_by ? names.get(s.reviewed_by) ?? s.reviewed_by : "—")}</td>
+    <td><a href="${url}/submissions/${s.id}/shot" target="_blank" rel="noopener">Open</a></td></tr>`).join("")}</tbody></table></div></details>` : "";
+    return `<section class="card">
+  <h2>Sent in by captains ${waiting.length ? badge(`${waiting.length} waiting`, "pending") : ""}</h2>
+  ${pending || `<p class="muted small">Captains send their placement, kills and a screenshot with the <b>Submit result</b> button in their group's results channel. They show up here to approve.</p>`}
+  ${history}
+</section>`;
+}
+
+function penaltiesCard(ctx, t, detail) {
+    const url = base(ctx.guild, t);
+    const live = detail.stage.status === "active";
+    const teamName = id => detail.teams.find(team => team?.id === id)?.name ?? "?";
+    const list = detail.penalties.map(p => `<tr>
+  <td>${h(teamName(p.team_id))}</td><td>${badge(penaltyLabel(p), p.kind === "dq" ? "bad" : "pending")}</td><td>${h(p.reason)}</td>
+  <td>${live ? `<form method="post" action="${url}/penalties/${p.id}/delete" data-confirm="Remove this penalty?"><button class="small">Remove</button></form>` : ""}</td>
+</tr>`).join("");
+    const form = live ? `<form method="post" action="${url}/groups/${detail.group.id}/penalties" class="stack penalty-form">
+    <div class="grid-form pair">
+      <label>Team<select name="team_id" required><option value="">Pick a team…</option>${detail.teams.filter(Boolean).map(team => `<option value="${team.id}">${h(team.name)}</option>`).join("")}</select></label>
+      <label>Rule broken<select name="preset" data-penalty-preset><option value="">Other (write the reason)</option>${PENALTY_PRESETS.map(p => `<option value="${h(p.reason)}" data-kind="${p.kind}">${h(p.reason)} → ${h(PENALTY_KINDS[p.kind])}</option>`).join("")}</select></label>
+      <label>Penalty<select name="kind" required>${Object.entries(PENALTY_KINDS).map(([k, label]) => `<option value="${k}">${h(label)}</option>`).join("")}</select></label>
+      <label>Points to take off<input type="number" name="points" min="1" max="500" placeholder="Point deduction only"></label>
+      <label>Game<input type="number" name="game" min="1" max="${h(detail.stage.games)}" placeholder="No points for a game only"></label>
+      <label>Reason<input name="reason" maxlength="200" required placeholder="Shown with the standings"></label>
+    </div>
+    <div><button class="primary">Add penalty</button></div>
+  </form>` : "";
+    return `<section class="card">
+  <h2>Penalties</h2>
+  ${list ? `<div class="scroll"><table class="compact"><thead><tr><th>Team</th><th>Penalty</th><th>Reason</th><th></th></tr></thead><tbody>${list}</tbody></table></div>` : `<p class="muted small">No penalties in this group.</p>`}
+  ${form}
+  <p class="muted small">A disqualified team drops to the bottom and can't qualify. "No points for a game" scores that game as 0. Standings and the posted results update straight away.</p>
+</section>`;
+}
+
+export function groupPage({ ctx, t, detail, waiting = [], recent = [], names = new Map() }) {
     const url = base(ctx.guild, t);
     const { stage, group, results, standings, teams } = detail;
+    const live = stage.status === "active";
     const cell = (teamId, game) => results.find(r => r.team_id === teamId && r.game_number === game);
     const gameHeads = Array.from({ length: stage.games }, (_, i) => `<th colspan="2">Game ${i + 1}</th>`).join("");
     const subHeads = Array.from({ length: stage.games }, () => "<th>Place</th><th>Kills</th>").join("");
@@ -905,8 +1091,10 @@ export function groupPage({ ctx, t, detail }) {
 </tr>`).join("");
     const points = h(JSON.stringify(scoringFor(t)));
     const label = groupLabel(stage, group);
-    const body = `<h1>${h(stage.name)} · ${label}</h1>
-<section class="card">
+    const body = `<h1>${h(stage.name)} · ${h(label)}</h1>
+${live || waiting.length || recent.length ? submissionsCard(ctx, t, detail, waiting, recent, names) : ""}
+${live ? `<section class="card">
+  <h2>Results</h2>
   <p class="muted small">Enter each team's placement (1-${teams.length}) and kills per game. Leave a placement blank if the game hasn't been played. Totals update as you type; standings update when you save.</p>
   <form method="post" action="${url}/groups/${group.id}/results">
     <div class="scroll"><table class="results" data-points="${points}">
@@ -915,8 +1103,11 @@ export function groupPage({ ctx, t, detail }) {
     </table></div>
     <button class="primary">Save results</button>
   </form>
-</section>
-<section class="card"><h2>Standings (saved)</h2>${standingsTable(standings, stage.games)}</section>`;
+</section>` : ""}
+<div class="split">
+<section class="card grow"><h2>Standings${live ? " (saved)" : ""}</h2>${standingsTable(standings, stage.games)}</section>
+<aside class="side">${penaltiesCard(ctx, t, detail)}</aside>
+</div>`;
     return tournamentLayout({
         ctx, t, active: "groups", title: label,
         crumb: [["Groups & results", `${url}/draw`], [stage.name, `${url}/stages/${stage.id}`], [label]],
@@ -1074,8 +1265,8 @@ export function roomPage({ ctx, t, stage, maps, groupId }) {
   <form method="post" action="${url}" class="stack">
     <label>Group<select name="group_id" required>${groupOptions}</select></label>
     <div class="grid-form pair">
-      <label>Game<input type="number" name="game" min="1" max="20" value="1" required></label>
-      <label>Map<select name="map"><option value="">—</option>${maps.map(m => `<option>${h(m)}</option>`).join("")}</select></label>
+      <label>Game<input type="number" name="game" min="1" max="20" value="1" required data-map-game></label>
+      <label>Map <span class="muted small">(from the rotation in Settings)</span><select name="map" data-rotation="${h(JSON.stringify(mapRotation(t)))}"><option value="none">No map</option>${maps.map(m => `<option${m === mapRotation(t)[0] ? " selected" : ""}>${h(m)}</option>`).join("")}</select></label>
       <label>Room ID<input name="room_id" maxlength="30" required autocomplete="off"></label>
       <label>Password<input name="password" maxlength="30" autocomplete="off"></label>
       <label>Starts at (${h(zoneLabel())}, optional)<input type="datetime-local" name="starts_at"></label>
@@ -1198,7 +1389,6 @@ function settingsCards(guild, t) {
     // Placement points: one box per place a team can finish in a lobby.
     const scoring = scoringFor(t);
     const places = Math.min(25, Math.max(Number(t.teams_per_group) || 16, ...Object.keys(scoring.placement).map(Number)));
-    const ordinal = n => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
     const pointsTable = `<div class="points-grid">${Array.from({ length: places }, (_, i) => {
         const points = scoring.placement[i + 1];
         return `<label>${ordinal(i + 1)}<input type="number" name="place_${i + 1}" min="0" max="100" value="${points ? h(points) : ""}" placeholder="0"${over ? " disabled" : ""}></label>`;
@@ -1212,7 +1402,42 @@ function settingsCards(guild, t) {
   <p class="muted small">Editable until the tournament ends; standings recalculate.</p></section>`;
     return SETTING_GROUPS.filter(group => group.title !== "Scoring").map(group => `<section class="card"><h2>${group.title}</h2>
   <form method="post" action="${base(guild, t)}/settings" class="grid-form${group.title === "Tournament" ? "" : " pair"}">${Object.entries(SETTINGS).filter(([key]) => group.keys(key)).map(field).join("")}<div><button class="primary">Save</button></div></form>
-  <p class="muted small">${h(group.note)}</p></section>`).join("\n") + scoringCard;
+  <p class="muted small">${h(group.note)}</p></section>`).join("\n") + scoringCard + prizeCard(guild, t);
+}
+
+// Prize pool: shown on the information message and in the winners announcement.
+function prizeCard(guild, t) {
+    const prizes = prizePlaces(t);
+    const places = Math.min(MAX_PRIZE_PLACES, Math.max(5, prizes.length + 2));
+    return `<section class="card" id="prizes"><h2>Prize pool</h2>
+  <form method="post" action="${base(guild, t)}/prizes" class="stack">
+    <label>Total<input name="total" maxlength="100" value="${h(t.prize_total)}" placeholder="e.g. 150€ + 7 x 325 UC"></label>
+    <p class="muted small">Prize for each finishing place. Leave the rest empty.</p>
+    <div class="points-grid prize-grid">${Array.from({ length: places }, (_, i) => `<label>${h(ordinal(i + 1))}<input name="prize_${i + 1}" maxlength="60" value="${h(prizes[i] ?? "")}" placeholder="${i < 3 ? ["50€", "30€", "20€"][i] : ""}"></label>`).join("")}</div>
+    <label>Extra prizes (one per line)<textarea name="extras" rows="3" maxlength="1000" placeholder="10€ for each map winner in the finals&#10;325 UC for the MVP of each qualifier">${h(t.prize_extras)}</textarea></label>
+    <label>How prizes are paid<textarea name="note" rows="3" maxlength="1000" placeholder="Prizes are paid via PayPal to the team manager within two weeks of winning.">${h(t.prize_note)}</textarea></label>
+    <div><button class="primary">Save</button></div>
+  </form>
+  <p class="muted small">Shown under the information message (it updates by itself), in the winners announcement, and in the message each winning captain gets. Save to add more places.</p>
+</section>`;
+}
+
+// Map rotation (fills in the room info form) and the first-game reminder.
+function matchdayCard(guild, t) {
+    const rotation = t.map_rotation ? mapRotation(t) : [];
+    const shown = mapRotation(t);
+    const games = Math.min(MAX_ROTATION, Math.max(Number(t.finals_games) || 0, Number(t.games_per_stage) || 4, shown.length));
+    const mapSelect = i => `<label>Game ${i + 1}<select name="map_${i + 1}"><option value="">—</option>${MAPS.map(m => `<option${m === (rotation.length ? rotation[i] : shown[i]) ? " selected" : ""}>${h(m)}</option>`).join("")}</select></label>`;
+    return `<section class="card">
+    <h2>Match day</h2>
+    <form method="post" action="${base(guild, t)}/matchday-settings" class="stack">
+      <p class="muted small">Map rotation: fills in the map when you send room info${t.map_rotation ? "" : " (the preset until you save one)"}. Longer stages repeat it from game 1.</p>
+      <div class="grid-form pair">${Array.from({ length: games }, (_, i) => mapSelect(i)).join("")}</div>
+      <label>Remind each group before its first game (minutes, 0 = off)<input type="number" name="reminder_minutes" min="0" max="1440" value="${h(t.reminder_minutes ?? 30)}" required></label>
+      <button>Save</button>
+    </form>
+    <p class="muted small">The reminder pings the group's role in its announcements channel, using the first game's time on the schedule. Later games are pinged when you send their room info.</p>
+  </section>`;
 }
 
 function visibilityCard(guild, t, roles) {
@@ -1272,8 +1497,8 @@ function templateSelect(name, templates, selected, empty) {
 export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
     const body = `<h1>Settings</h1>
 <div class="split">
-<div class="grow">${settingsCards(ctx.guild, t)}</div>
-<aside class="side">
+<div class="grow card-columns">${settingsCards(ctx.guild, t)}</div>
+<aside class="side card-columns">
   <section class="card">
     <h2>Discord channels</h2>
     <p class="muted small">${t.discord_category_id && ctx.guild.channels.cache.has(t.discord_category_id)
@@ -1282,6 +1507,7 @@ export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
     <form method="post" action="${base(ctx.guild, t)}/channels"><button>Create channels</button></form>
   </section>
   ${visibilityCard(ctx.guild, t, roles)}
+  ${matchdayCard(ctx.guild, t)}
   <section class="card">
     <h2>Automatic check-in</h2>
     <p class="muted small">After you send the first check-in, every other group's check-in opens by itself before its first game on the schedule, so the schedule needs dates. Teams that miss it are replaced by the next team in line, who gets a short window.</p>
