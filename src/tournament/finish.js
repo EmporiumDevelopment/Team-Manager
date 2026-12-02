@@ -1,4 +1,5 @@
 import { EmbedBuilder } from "discord.js";
+import { cleanupVipTickets } from "./vipTickets.js";
 import { q, TournamentError } from "../services/tournament/db.js";
 import { getTournament, getTournamentLogChannel, setChannels } from "../services/tournament/tournaments.js";
 import { getStructure } from "../services/tournament/draw.js";
@@ -66,20 +67,10 @@ async function announceChannel(client, t) {
 }
 
 // Removes the tournament's other categories: group channels and the VIP tickets
-// category (with any ticket channels left in it; open tickets are closed).
-export async function removeExtraCategories(client, t) {
+// (each ticket channel is saved to the panel first; open tickets are closed).
+export async function removeExtraCategories(client, t, { save = true } = {}) {
     await deleteAllSpaces(client, t.id, t.guild_id);
-    const guild = client.guilds.cache.get(t.guild_id);
-    let removed = 0;
-    if (guild && t.vip_category_id) {
-        const children = [...guild.channels.cache.values()].filter(c => c.parentId === t.vip_category_id);
-        for (const channel of children) await channel.delete(`Tournament "${t.name}" finished`).then(() => removed++).catch(() => {});
-        const category = guild.channels.cache.get(t.vip_category_id);
-        if (category) await category.delete(`Tournament "${t.name}" finished`).then(() => removed++).catch(() => {});
-        await setChannels(t.id, { vip_category_id: null });
-    }
-    await q(null, "UPDATE tournament_vip_tickets SET status = 'closed', closed_at = ? WHERE tournament_id = ? AND status = 'open'", [Date.now(), t.id]);
-    return removed;
+    return cleanupVipTickets(client, t, { save });
 }
 
 // Posts the winners, tells the winning captains, and removes the other categories.
@@ -142,7 +133,8 @@ export async function archiveChannels(client, t, { log = true } = {}) {
 
 // Deletes the main category and its channels (not the server's tournament-logs channel).
 // The tournament itself stays on the panel and can be reinstated.
-export async function deleteTournamentChannels(client, t) {
+// note: false when the tournament itself is being deleted (no "can be reinstated" log).
+export async function deleteTournamentChannels(client, t, { note = true } = {}) {
     const guild = client.guilds.cache.get(t.guild_id);
     if (!guild) throw new TournamentError("The bot isn't in this server.");
     const logChannelId = await getTournamentLogChannel(t.guild_id);
@@ -161,7 +153,7 @@ export async function deleteTournamentChannels(client, t) {
         schedule_message_id: null, vip_message_id: null, winners_message_id: null,
     });
     await q(null, "UPDATE tournament_groups SET results_message_id = NULL WHERE tournament_id = ?", [t.id]);
-    await sendTournamentLog(client, t.guild_id, `🗑️ **${t.name}**'s Discord channels were deleted. The tournament is still on the panel and can be reinstated.`);
+    if (note) await sendTournamentLog(client, t.guild_id, `🗑️ **${t.name}**'s Discord channels were deleted. The tournament is still on the panel and can be reinstated.`);
     return removed;
 }
 

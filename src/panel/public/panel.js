@@ -1,6 +1,56 @@
 /* global document, window, DOMParser */
 // Panel behaviour (inline scripts are blocked by the page's security policy).
 
+// Forms with data-confirm-dialog ask in a panel dialog, which can carry one checkbox:
+// data-confirm-title, data-confirm-action (button text), data-confirm-check (field name,
+// sent as 1 when ticked) and data-confirm-check-label. Confirming submits the form again.
+document.addEventListener("submit", event => {
+    const form = event.target;
+    if (!form.matches?.("[data-confirm-dialog]") || form.dataset.confirmed) return;
+    event.preventDefault();
+    openConfirm(form);
+});
+
+function openConfirm(form) {
+    const d = form.dataset;
+    const dialog = document.createElement("div");
+    dialog.className = "dialog-screen";
+    dialog.innerHTML = `<div class="dialog-card" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title">
+  <h2 id="dialog-title"></h2><p class="dialog-text"></p>
+  ${d.confirmCheck ? `<label class="check dialog-check"><input type="checkbox" checked><span></span></label>` : ""}
+  <div class="dialog-actions"><button type="button" data-cancel>Cancel</button><button type="button" class="danger-solid" data-ok></button></div>
+</div>`;
+    dialog.querySelector("h2").textContent = d.confirmTitle ?? "Are you sure?";
+    dialog.querySelector(".dialog-text").textContent = d.confirmDialog;
+    dialog.querySelector("[data-ok]").textContent = d.confirmAction ?? "Confirm";
+    if (d.confirmCheck) dialog.querySelector(".dialog-check span").textContent = d.confirmCheckLabel ?? "";
+    const close = () => {
+        dialog.classList.remove("in");
+        document.removeEventListener("keydown", onKey);
+        window.setTimeout(() => dialog.remove(), 200);
+    };
+    const onKey = event => { if (event.key === "Escape") close(); };
+    document.addEventListener("keydown", onKey);
+    dialog.addEventListener("click", event => { if (event.target === dialog || event.target.closest("[data-cancel]")) close(); });
+    dialog.querySelector("[data-ok]").addEventListener("click", () => {
+        if (d.confirmCheck) {
+            form.querySelector(`input[type=hidden][name="${d.confirmCheck}"]`)?.remove();
+            const field = document.createElement("input");
+            field.type = "hidden";
+            field.name = d.confirmCheck;
+            field.value = dialog.querySelector(".dialog-check input").checked ? "1" : "0";
+            form.append(field);
+        }
+        close();
+        form.dataset.confirmed = "1";
+        form.requestSubmit();
+        delete form.dataset.confirmed;
+    });
+    document.body.append(dialog);
+    window.requestAnimationFrame(() => dialog.classList.add("in"));
+    dialog.querySelector("[data-cancel]").focus();
+}
+
 // Forms with data-confirm ask before submitting; so do buttons with data-confirm-button.
 document.addEventListener("submit", event => {
     const message = event.submitter?.dataset?.confirmButton ?? event.target.dataset?.confirm;
@@ -129,7 +179,7 @@ function showLoading({ title, steps = [], note = "This takes a few seconds. Keep
 function formLoading(form) {
     const split = value => (value ?? "").split("|").filter(Boolean);
     const steps = split(form.dataset.loadingSteps);
-    if (form.querySelector("input[name=channels]")?.checked) steps.push(...split(form.dataset.loadingChannelSteps));
+    if (new FormData(form).get("channels") === "1") steps.push(...split(form.dataset.loadingChannelSteps));
     return showLoading({ title: form.dataset.loading, steps });
 }
 

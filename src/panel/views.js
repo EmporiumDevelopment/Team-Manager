@@ -575,7 +575,8 @@ export function vipPage({ ctx, t, stages, tickets, names, channels, categories, 
   <td>${h(names.get(x.user_id) ?? "member who left")}</td><td>${h(x.team_name ?? "—")}</td>
   <td>${h(stages.find(s => s.order === x.stage_order)?.name ?? `Stage ${x.stage_order}`)}</td>
   <td>${badge(STATUS[x.status], x.status === "paid" ? "accepted" : x.status === "open" ? "pending" : "denied")}</td>
-  <td>${x.status === "open" ? `<form method="post" action="${url}/tickets/${x.id}/close" data-confirm="Close this ticket without payment? Its place is freed and the channel deleted."><button class="small">Close</button></form>` : ""}</td>
+  <td>${x.archived_at ? `<a class="button small" href="${url}/tickets/${x.id}">Transcript</a>` : x.channel_id ? `<span class="muted small">channel open</span>` : ""}</td>
+  <td>${x.status === "open" ? `<form method="post" action="${url}/tickets/${x.id}/close" data-confirm="Close this ticket without payment? Its place is freed and the channel deleted (its messages are kept here)."><button class="small">Close</button></form>` : ""}</td>
 </tr>`).join("");
     const select = (name, items, selected, empty, prefix = "") => `<select name="${name}"><option value="">${h(empty)}</option>${items.map(i => `<option value="${h(i.id)}"${i.id === selected ? " selected" : ""}>${prefix}${h(i.name)}</option>`).join("")}</select>`;
     const notOnSale = stages.some(s => s.onSale) ? "" : `<p class="flash err">Nothing is on sale right now${t.status === "draft" ? ": the group stage goes on sale when registration opens" : ["completed", "cancelled"].includes(t.status) ? ": the tournament is over" : ""}. The VIP message says so too.</p>`;
@@ -602,9 +603,9 @@ export function vipPage({ ctx, t, stages, tickets, names, channels, categories, 
 ${sections([
         { id: "sale", title: "On sale", icon: "star", html: prices,
             desc: "Players press <b>Buy VIP slot</b> on the VIP message to open a private ticket. Staff press <b>Mark paid</b> in the ticket: in the first stage the team skips the waitlist; in a later stage it goes straight in when it's drawn." },
-        { id: "tickets", title: "Tickets", icon: "list-checks", desc: "Every ticket opened for this tournament.",
+        { id: "tickets", title: "Tickets", icon: "list-checks", desc: "Every ticket opened for this tournament. When a ticket channel is deleted its messages and files (receipts) are kept here.",
             html: `<section class="card">${tickets.length
-                ? `<div class="scroll"><table class="compact"><thead><tr><th>Buyer</th><th>Team</th><th>Stage</th><th>Status</th><th></th></tr></thead><tbody>${ticketRows}</tbody></table></div>`
+                ? `<div class="scroll"><table class="compact"><thead><tr><th>Buyer</th><th>Team</th><th>Stage</th><th>Status</th><th>Messages</th><th></th></tr></thead><tbody>${ticketRows}</tbody></table></div>`
                 : `<p class="muted small">No tickets yet.</p>`}</section>` },
         { id: "discord", title: "Discord", icon: "chat-circle-text", desc: "The message players buy from, and where their tickets go.", html: message + options },
     ])}`;
@@ -817,7 +818,11 @@ function statusActions(guild, t) {
         buttons.push(action("open", "Reopen registration"));
     }
     if (!["completed", "cancelled"].includes(t.status)) buttons.push(action("cancel", "Cancel tournament", "danger", "Cancel this tournament for good?"));
-    buttons.push(`<form method="post" action="${base(guild, t)}/delete" data-confirm="Delete ${h(t.name)} and everything in it (teams, groups, results, its group channels and roles)? This can't be undone.">
+    // A dialog (panel.js) instead of the browser's confirm, so it can offer the category checkbox.
+    const category = t.discord_category_id ? ` data-confirm-check="channels" data-confirm-check-label="Also delete the Discord category and all its channels"` : "";
+    buttons.push(`<form method="post" action="${base(guild, t)}/delete" data-confirm-dialog="Everything in ${h(t.name)} goes: teams, groups, results, group channels and captain roles. This can't be undone."
+  data-confirm-title="Delete ${h(t.name)}?" data-confirm-action="Delete tournament"${category}
+  data-loading="Deleting your tournament" data-loading-steps="Removing group channels and roles|Removing captain roles|Deleting posted messages" data-loading-channel-steps="Deleting the Discord category and channels">
   <button class="danger">Delete</button></form>`);
     return `<div class="actions">${buttons.join("")}</div>`;
 }
@@ -1951,4 +1956,50 @@ ${sections([
         { id: "all", title: "Every tournament", icon: "list-checks", desc: "Newest first. Open one for its own statistics.", html: table },
     ], { links: false })}`;
     return layout({ title: "Statistics", user, guild, flash, crumbs: [[guild.name, base(guild)], ["Statistics"]], nav: guildNav(guild, "stats"), body });
+}
+
+// ---------- VIP ticket transcript ----------
+
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const fileSize = bytes => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+// Discord message text for the page: escaped, then **bold**, *italic*, and mentions as
+// names (roles: the role's name). names: Map of user id -> "@name".
+function discordText(text, names, roles) {
+    return h(text)
+        .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+        .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<i>$2</i>")
+        .replace(/&lt;@!?(\d{5,25})&gt;/g, (m, id) => `<span class="mention">${h(names.get(id) ?? "@unknown member")}</span>`)
+        .replace(/&lt;@&amp;(\d{5,25})&gt;/g, (m, id) => `<span class="mention">@${h(roles.get(id) ?? "role")}</span>`)
+        .replace(/&lt;#(\d{5,25})&gt;/g, () => `<span class="mention">#channel</span>`);
+}
+
+// A ticket channel as it was before it was deleted: every message and its files.
+export function vipTicketPage({ ctx, t, transcript, names, roles = new Map(), stageName }) {
+    const url = `${base(ctx.guild, t)}/vip`;
+    const { ticket, messages } = transcript;
+    const STATUS = { open: "Open", paid: "Paid", closed: "Closed" };
+    const file = f => {
+        const href = `${url}/files/${h(f.id)}`;
+        if (!f.kept) return `<div class="file missing">${icon("prohibit")}<span>${h(f.name)} <span class="muted small">${fileSize(f.size)}, too large to keep</span></span></div>`;
+        if (IMAGE_TYPES.includes(f.mime)) return `<a class="file-image" href="${href}" target="_blank" rel="noopener"><img src="${href}" alt="${h(f.name)}" loading="lazy"></a>`;
+        return `<a class="file" href="${href}">${icon("squares-four")}<span>${h(f.name)} <span class="muted small">${fileSize(f.size)}</span></span></a>`;
+    };
+    const list = messages.map(m => `<div class="msg${m.is_bot ? " msg-bot" : ""}">
+  <div class="msg-head"><b>${h(m.author_name)}</b>${m.is_bot ? ` ${badge("Bot", "wait")}` : ""}<span class="muted small">${h(formatTime(m.sent_at))}</span></div>
+  ${m.content ? `<div class="msg-text">${discordText(m.content, names, roles)}</div>` : ""}
+  ${m.files.length ? `<div class="msg-files">${m.files.map(file).join("")}</div>` : ""}
+</div>`).join("");
+    const receipts = messages.reduce((n, m) => n + m.files.length, 0);
+    const body = `<div class="page-head"><div><h1>VIP ticket #${ticket.id} ${badge(STATUS[ticket.status], ticket.status === "paid" ? "accepted" : ticket.status === "open" ? "pending" : "denied")}</h1>
+  <p class="muted">${h(ticket.team_name ?? "Team removed")}${ticket.team_tag ? ` [${h(ticket.team_tag)}]` : ""} · ${h(stageName)} · bought by ${h(names.get(ticket.user_id) ?? ticket.user_id)}</p></div>
+  <a class="button" href="${url}#tickets">${icon("arrow-left")} All tickets</a></div>
+${kpis([
+        kpi({ label: "Opened", value: `<span class="kpi-date">${h(formatTime(ticket.created_at))}</span>`, icon: "clock-counter-clockwise" }),
+        kpi({ label: "Closed", value: ticket.closed_at ? `<span class="kpi-date">${h(formatTime(ticket.closed_at))}</span>` : "—", icon: "check-circle", tone: "teal" }),
+        kpi({ label: "Messages", value: fmtNum(messages.length), icon: "chat-circle-text", tone: "blue", sub: `${receipts} file${receipts === 1 ? "" : "s"}` }),
+    ])}
+<section class="card transcript">${list || `<p class="muted">The ticket channel had no messages.</p>`}</section>`;
+    return tournamentLayout({ ctx, t, active: "vip", title: `VIP ticket #${ticket.id}`, width: "narrow", body,
+        crumb: [["VIP slots", url], [`Ticket #${ticket.id}`]] });
 }

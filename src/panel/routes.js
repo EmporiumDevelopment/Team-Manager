@@ -27,7 +27,7 @@ import {
     PostError, deleteTournamentMessages, removeScheduleMessage, postSignupMessage, postTournamentMessage, refreshSignupMessage, refreshTournamentMessage, republishAll,
 } from "../tournament/discord.js";
 import { sendTournamentLog, logChannelProblem } from "../tournament/log.js";
-import { buildStageSpaces, deleteAllSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
+import { buildStageSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
 import { clearCaptainRoles } from "../tournament/captainRoles.js";
 import {
     checkInPlan, closeCheckIn, extendCheckIn, getCheckInState, openCheckIn, replaceTeam, replacementQueue, setCheckedIn, setCheckInAuto,
@@ -41,7 +41,7 @@ import { imageSize, renderSheet, renderTeamList } from "../tournament/sheetRende
 import { buildSheet, buildTeamList, postSheets, postTeamList } from "../tournament/sheetPost.js";
 import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
 import * as Schedule from "../services/tournament/schedule.js";
-import { getVipStages, listTickets, setVipOptions, setVipStages } from "../services/tournament/vip.js";
+import { getTicketFile, getTicketTranscript, getVipStages, listTickets, setVipOptions, setVipStages } from "../services/tournament/vip.js";
 import { finishTicket, postVipMessage } from "../tournament/vipTickets.js";
 import { createTournamentChannels, describeChannels, ensureVipCategory } from "../tournament/tournamentChannels.js";
 import { can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff } from "../services/panelAccess.js";
@@ -54,7 +54,7 @@ import { getSubmissionImage, listSubmissions, pendingSubmissionCount, reviewSubm
 import { setPrizes } from "../services/tournament/prizes.js";
 import { guildStats, tournamentStats } from "../services/tournament/stats.js";
 import { setMatchdaySettings } from "../services/tournament/matchday.js";
-import { announceWinners, archiveChannels, deleteTournamentChannels, finalStandings, reinstateOnDiscord } from "../tournament/finish.js";
+import { announceWinners, archiveChannels, deleteTournamentChannels, finalStandings, reinstateOnDiscord, removeExtraCategories } from "../tournament/finish.js";
 
 // Panel routes under /g/:guildId. Every route below requireLogin has req.user and
 // req.guilds (servers where the user holds the bot manager role); guild routes refuse
@@ -502,6 +502,28 @@ export function guildRouter(client) {
         if (category) log(req, `📁 VIP tickets category for **${req.t.name}** created`);
         return { ok: category ? "VIP slots message posted, and the VIP tickets category created." : "VIP slots message posted." };
     }));
+    // A saved ticket transcript, and its files (receipts). Images show inline; any other
+    // file is only ever a download, so nothing a buyer uploaded runs on the panel.
+    tournament.get("/vip/tickets/:id", async (req, res) => {
+        const transcript = await getTicketTranscript(req.t, req.params.id);
+        // Names for the buyer and everyone mentioned or writing in the ticket.
+        const ids = [transcript.ticket.user_id, ...transcript.messages.flatMap(m => [m.author_id, ...[...String(m.content ?? "").matchAll(/<@!?(\d{5,25})>/g)].map(x => x[1])])];
+        const names = await memberNames(req.guild, ids);
+        const roles = new Map([...req.guild.roles.cache.values()].map(r => [r.id, r.name]));
+        const stage = (await getVipStages(req.t)).find(s => s.order === transcript.ticket.stage_order);
+        res.send(views.vipTicketPage({ ctx: req.ctx, t: req.t, transcript, names, roles, stageName: stage?.name ?? `Stage ${transcript.ticket.stage_order}` }));
+    });
+    tournament.get("/vip/files/:fileId", async (req, res) => {
+        const file = await getTicketFile(req.t, req.params.fileId);
+        if (!file) return res.status(404).send("File not found.");
+        const image = ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.mime);
+        res.setHeader("Content-Type", image ? file.mime : "application/octet-stream");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Content-Disposition", `${image ? "inline" : "attachment"}; filename="${file.name.replace(/[^w.-]+/g, "_")}"`);
+        res.setHeader("Cache-Control", "private, max-age=86400");
+        res.send(file.data);
+    });
+
     tournament.post("/vip/tickets/:id/close", vipBack, action(async req => {
         await finishTicket(client, req.t, req.params.id, { delayMs: 0 });
         log(req, `⭐ VIP ticket #${Number(req.params.id) || 0} for **${req.t.name}** closed`);
@@ -669,12 +691,19 @@ export function guildRouter(client) {
 
     tournament.post("/delete", action(async req => {
         // Discord first, while the rows that point at channels / roles / messages still exist.
-        await deleteAllSpaces(client, req.t.id, req.guild.id);
+        // Group channels and the VIP tickets (no point saving transcripts that go with it).
+        await removeExtraCategories(client, req.t, { save: false });
         await clearCaptainRoles(client, req.t.id, req.guild.id);
         await deleteTournamentMessages(client, req.t);
+        // Ticked in the delete dialog: the tournament's own category and its channels go too.
+        let channels = "";
+        if (req.body.channels === "1" && req.t.discord_category_id) {
+            const removed = await deleteTournamentChannels(client, req.t, { note: false }).catch(() => null);
+            channels = removed == null ? " Its Discord category couldn't be removed; delete it by hand." : " Its Discord category and channels were removed too.";
+        }
         await deleteTournament(req.t);
-        log(req, `🗑️ Tournament **${req.t.name}** deleted`);
-        return { redirect: `/g/${req.guild.id}`, ok: `${req.t.name} deleted.` };
+        log(req, `🗑️ Tournament **${req.t.name}** deleted${req.body.channels === "1" ? " with its Discord category" : ""}`);
+        return { redirect: `/g/${req.guild.id}`, ok: `${req.t.name} deleted.${channels}` };
     }));
 
     tournament.post("/status", action(async req => {

@@ -225,6 +225,32 @@ const TABLES = [
         INDEX idx_vip_tickets_tournament (tournament_id, status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // VIP ticket transcripts: what was said in a ticket channel and its files (payment
+    // receipts), saved before the channel is deleted so the panel keeps them.
+    `CREATE TABLE IF NOT EXISTS tournament_vip_ticket_messages (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        ticket_id INT NOT NULL,
+        tournament_id INT NOT NULL,
+        author_id VARCHAR(30) NOT NULL,
+        author_name VARCHAR(100) NOT NULL,
+        is_bot BOOLEAN NOT NULL DEFAULT FALSE,
+        content TEXT,
+        sent_at BIGINT NOT NULL,
+        INDEX idx_vip_messages_ticket (ticket_id, sent_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS tournament_vip_ticket_files (
+        id CHAR(32) PRIMARY KEY,
+        ticket_id INT NOT NULL,
+        tournament_id INT NOT NULL,
+        message_id INT NOT NULL,
+        name VARCHAR(200) NOT NULL,
+        mime VARCHAR(100) NOT NULL,
+        size INT NOT NULL,
+        data MEDIUMBLOB,
+        INDEX idx_vip_files_ticket (ticket_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // The tournament schedule (see schedule.js): sections, match days, staff slots.
     `CREATE TABLE IF NOT EXISTS tournament_schedule_sections (
         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -467,6 +493,8 @@ const COLUMNS = [
     // Schedule: a note under it (e.g. "Games start at 20:00 CET every day") and whether
     // the staff who claimed each day are listed on the public schedule.
     ["tournaments", "schedule_note", "VARCHAR(200) DEFAULT NULL"],
+    // VIP tickets: when the channel's transcript was saved (then the channel is deleted).
+    ["tournament_vip_tickets", "archived_at", "BIGINT DEFAULT NULL"],
     // The server's panel master (see panelAccess.js).
     ["bot_manager_settings", "master_id", "VARCHAR(30) DEFAULT NULL"],
     // VIP: a paid place in a later stage (stage_order), and the sales embed / tickets setup.

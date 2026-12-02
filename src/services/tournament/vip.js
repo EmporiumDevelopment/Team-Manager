@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { q, TournamentError, withTransaction } from "./db.js";
 import { emit } from "./events.js";
 import { planStages } from "./stages.js";
@@ -170,4 +171,54 @@ export async function closeTicket(tournament, ticketId) {
     if (ticket.status === "open") await q(null, "UPDATE tournament_vip_tickets SET status = 'closed', closed_at = ? WHERE id = ?", [Date.now(), ticket.id]);
     emit("vip", { tournament });
     return ticket;
+}
+
+// ---------- ticket transcripts ----------
+
+// Tickets whose channel still exists (not yet saved and deleted).
+export async function ticketsWithChannels(t) {
+    return q(null, "SELECT * FROM tournament_vip_tickets WHERE tournament_id = ? AND channel_id IS NOT NULL", [t.id]);
+}
+
+// The channel was deleted (after its transcript was saved, or it was already gone).
+export async function forgetTicketChannel(ticketId) {
+    await q(null, "UPDATE tournament_vip_tickets SET channel_id = NULL WHERE id = ?", [ticketId]);
+}
+
+// messages: [{ authorId, authorName, isBot, content, sentAt, files: [{ name, mime, size, data|null }] }],
+// oldest first. Saved once per ticket; a second call does nothing.
+export async function saveTicketTranscript(ticket, messages) {
+    await withTransaction(async conn => {
+        const [row] = await q(conn, "SELECT archived_at FROM tournament_vip_tickets WHERE id = ? FOR UPDATE", [ticket.id]);
+        if (!row || row.archived_at) return;
+        for (const m of messages) {
+            const result = await q(conn, `INSERT INTO tournament_vip_ticket_messages (ticket_id, tournament_id, author_id, author_name, is_bot, content, sent_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)`, [ticket.id, ticket.tournament_id, m.authorId, String(m.authorName).slice(0, 100), m.isBot ? 1 : 0, m.content || null, m.sentAt]);
+            for (const file of m.files ?? []) {
+                await q(conn, `INSERT INTO tournament_vip_ticket_files (id, ticket_id, tournament_id, message_id, name, mime, size, data)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [crypto.randomBytes(16).toString("hex"), ticket.id, ticket.tournament_id, result.insertId,
+                    String(file.name).slice(0, 200), String(file.mime || "application/octet-stream").slice(0, 100), file.size, file.data ?? null]);
+            }
+        }
+        await q(conn, "UPDATE tournament_vip_tickets SET archived_at = ? WHERE id = ?", [Date.now(), ticket.id]);
+    });
+}
+
+// One ticket of this tournament with its saved messages and files (no file data).
+export async function getTicketTranscript(t, ticketId) {
+    const [ticket] = await q(null, `SELECT vt.*, tt.name AS team_name, tt.tag AS team_tag FROM tournament_vip_tickets vt
+        LEFT JOIN tournament_teams tt ON tt.id = vt.team_id WHERE vt.id = ? AND vt.tournament_id = ?`, [Number(ticketId) || 0, t.id]);
+    if (!ticket) throw new TournamentError("Ticket not found.");
+    const messages = await q(null, "SELECT * FROM tournament_vip_ticket_messages WHERE ticket_id = ? ORDER BY sent_at, id", [ticket.id]);
+    const files = await q(null, "SELECT id, message_id, name, mime, size, data IS NOT NULL AS kept FROM tournament_vip_ticket_files WHERE ticket_id = ?", [ticket.id]);
+    for (const f of files) f.kept = Number(f.kept) === 1; // MySQL may hand the flag back as a string
+    for (const m of messages) m.files = files.filter(f => f.message_id === m.id);
+    return { ticket, messages };
+}
+
+// A saved file of this tournament: { name, mime, data }, or null.
+export async function getTicketFile(t, fileId) {
+    const [file] = await q(null, "SELECT name, mime, data FROM tournament_vip_ticket_files WHERE id = ? AND tournament_id = ? AND data IS NOT NULL",
+        [String(fileId).slice(0, 32), t.id]);
+    return file ?? null;
 }

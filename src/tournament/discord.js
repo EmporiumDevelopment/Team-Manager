@@ -9,7 +9,7 @@ import { announceGroups, buildStageSpaces, deleteAllSpaces, deleteSpaces, delete
 import { groupLabel } from "../services/tournament/groupNames.js";
 import { isBotCaptain } from "../services/tournament/testMode.js";
 import { getSchedule, scheduleText } from "../services/tournament/schedule.js";
-import { refreshVipMessage } from "./vipTickets.js";
+import { cleanupVipTickets, refreshVipMessage } from "./vipTickets.js";
 import { applyTournamentVisibility, messageCaptain, syncCaptainChat } from "./tournamentChannels.js";
 import { prizeText } from "../services/tournament/prizes.js";
 import { getVipStages } from "../services/tournament/vip.js";
@@ -329,6 +329,11 @@ export function attachTournamentDiscord(client) {
         if (["completed", "cancelled"].includes(tournament.status)) {
             queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
             queueRoles(tournament.id, () => deleteAllSpaces(client, tournament.id, tournament.guild_id));
+            // VIP tickets: saved to the panel, then the channels and the tickets category go.
+            queueRoles(tournament.id, async () => {
+                const fresh = await getTournament(tournament.id, tournament.guild_id);
+                if (fresh) await cleanupVipTickets(client, fresh);
+            });
         }
     });
 

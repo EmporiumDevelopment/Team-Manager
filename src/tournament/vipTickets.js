@@ -1,11 +1,12 @@
 import { ensureVipCategory } from "./tournamentChannels.js";
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, MessageFlags, PermissionFlagsBits } from "discord.js";
-import { getTournament } from "../services/tournament/tournaments.js";
+import { getTournament, setChannels } from "../services/tournament/tournaments.js";
 import { findTeamForUser, getTeam, TEAM_STATUS_LABELS } from "../services/tournament/teams.js";
 import { q } from "../services/tournament/db.js";
 import { TournamentError } from "../services/tournament/db.js";
 import {
-    closeTicket, getTicket, getVipStages, markPaid, openTicket, openTicketFor, setTicketChannel, setVipMessage,
+    closeTicket, forgetTicketChannel, getTicket, getVipStages, markPaid, openTicket, openTicketFor, saveTicketTranscript,
+    setTicketChannel, setVipMessage, ticketsWithChannels,
 } from "../services/tournament/vip.js";
 import { getManagerRoleId } from "../services/botManager.js";
 import { memberCan } from "../services/panelAccess.js";
@@ -134,15 +135,93 @@ export async function startVipTicket(client, t, member) {
 }
 
 // Closes a ticket and deletes its channel (after a short pause so the message is seen).
+// The channel's messages and files are saved to the panel first.
 export async function finishTicket(client, t, ticketId, { delayMs = 5000 } = {}) {
     const ticket = await closeTicket(t, ticketId);
     if (ticket.channel_id) {
-        setTimeout(async () => {
-            const channel = await client.channels.fetch(ticket.channel_id).catch(() => null);
-            await channel?.delete("VIP ticket closed").catch(() => {});
+        setTimeout(() => {
+            removeTicketChannel(client, ticket, "VIP ticket closed")
+                .catch(error => console.error(`[vip] Couldn't remove ticket ${ticket.id}'s channel:`, error.message));
         }, delayMs).unref?.();
     }
     return ticket;
+}
+
+// ---------- transcripts: kept on the panel when a ticket channel goes ----------
+
+const FILE_LIMIT = 8 * 1024 * 1024;    // bigger files are listed without their contents
+const TICKET_FILES_LIMIT = 40 * 1024 * 1024;
+const MESSAGE_LIMIT = 1000;
+
+async function download(url) {
+    const response = await fetch(url, { signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+}
+
+// Every message in the channel, oldest first, with its attachments downloaded.
+async function readTranscript(channel) {
+    const all = [];
+    let before;
+    while (all.length < MESSAGE_LIMIT) {
+        const batch = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
+        if (!batch.size) break;
+        all.push(...batch.values());
+        before = batch.last().id;
+        if (batch.size < 100) break;
+    }
+    all.reverse();
+    let stored = 0;
+    const messages = [];
+    for (const message of all) {
+        const embeds = message.embeds.map(e => [e.title, e.description].filter(Boolean).join("\n")).filter(Boolean);
+        const files = [];
+        for (const attachment of message.attachments.values()) {
+            const fits = attachment.size <= FILE_LIMIT && stored + attachment.size <= TICKET_FILES_LIMIT;
+            const data = fits ? await download(attachment.url).catch(() => null) : null;
+            if (data) stored += data.length;
+            files.push({ name: attachment.name ?? "file", mime: attachment.contentType ?? "application/octet-stream", size: attachment.size, data });
+        }
+        messages.push({
+            authorId: message.author.id,
+            authorName: message.member?.displayName ?? message.author.globalName ?? message.author.username,
+            isBot: message.author.bot,
+            content: [message.content, ...embeds].filter(Boolean).join("\n\n"),
+            sentAt: message.createdTimestamp,
+            files,
+        });
+    }
+    return messages;
+}
+
+// Saves the ticket's channel to the panel, then deletes it. If saving fails the channel
+// is kept (receipts are never lost) and the error is thrown.
+async function removeTicketChannel(client, ticket, reason, { save = true } = {}) {
+    const channel = ticket.channel_id ? await client.channels.fetch(ticket.channel_id).catch(() => null) : null;
+    if (channel && save && !ticket.archived_at) await saveTicketTranscript(ticket, await readTranscript(channel));
+    if (channel) await channel.delete(reason);
+    await forgetTicketChannel(ticket.id);
+}
+
+// A finished, cancelled or deleted tournament: every ticket channel is saved and removed,
+// open tickets are closed, and the tickets category goes once it's empty (it may be a
+// category of the server's own, picked in Settings, with other channels in it).
+// save: false when the tournament itself is being deleted. Returns channels removed.
+export async function cleanupVipTickets(client, t, { save = true } = {}) {
+    let removed = 0;
+    for (const ticket of await ticketsWithChannels(t)) {
+        await removeTicketChannel(client, ticket, `Tournament "${t.name}" finished`, { save })
+            .then(() => removed++)
+            .catch(error => console.error(`[vip] Kept ticket ${ticket.id}'s channel, saving it failed:`, error.message));
+    }
+    await q(null, "UPDATE tournament_vip_tickets SET status = 'closed', closed_at = ? WHERE tournament_id = ? AND status = 'open'", [Date.now(), t.id]);
+    const guild = client.guilds.cache.get(t.guild_id);
+    const category = guild && t.vip_category_id ? await guild.channels.fetch(t.vip_category_id).catch(() => null) : null;
+    if (category && ![...guild.channels.cache.values()].some(c => c.parentId === category.id)) {
+        await category.delete(`Tournament "${t.name}" finished`).then(() => removed++).catch(() => {});
+    }
+    if (t.vip_category_id && (!category || !guild.channels.cache.has(category.id))) await setChannels(t.id, { vip_category_id: null });
+    return removed;
 }
 
 // Staff-only summary of the buyer's team (any status, e.g. denied since the ticket
