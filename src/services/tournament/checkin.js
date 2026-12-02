@@ -263,7 +263,7 @@ export async function replaceTeam(t, stageId, teamId, { reason = MISSED_REASON, 
         const stage = await lockStage(conn, t.id, stageId);
         if (stage.status !== "active") throw new TournamentError("Teams can only be replaced in the stage that's running.");
         const [membership] = await q(conn, `
-            SELECT gt.group_id FROM tournament_group_teams gt JOIN tournament_groups g ON g.id = gt.group_id
+            SELECT gt.group_id, g.group_number FROM tournament_group_teams gt JOIN tournament_groups g ON g.id = gt.group_id
             WHERE g.stage_id = ? AND gt.team_id = ?
         `, [stage.id, Number(teamId) || 0]);
         if (!membership) throw new TournamentError("That team isn't in this stage.");
@@ -279,10 +279,22 @@ export async function replaceTeam(t, stageId, teamId, { reason = MISSED_REASON, 
         let replacementId = null;
         let deadline = null;
         if (stage.stage_order === 1) {
+            // After teams staff put first: teams that picked this group's day, then teams
+            // that didn't pick days at all, then teams that said they can't play it.
             const [next] = await q(conn, `
-                SELECT id FROM tournament_teams WHERE tournament_id = ? AND status = 'waitlisted'
-                ${QUEUE_ORDER} LIMIT 1 FOR UPDATE
-            `, [t.id]);
+                SELECT tt.id FROM tournament_teams tt
+                LEFT JOIN tournament_pick_rounds r ON r.tournament_id = tt.tournament_id AND r.stage_order = 1 AND r.status <> 'cancelled'
+                WHERE tt.tournament_id = ? AND tt.status = 'waitlisted'
+                ORDER BY (tt.queue_priority_at IS NULL), tt.queue_priority_at,
+                    CASE
+                        WHEN r.id IS NULL THEN 1
+                        WHEN EXISTS (SELECT 1 FROM tournament_picks p WHERE p.round_id = r.id AND p.team_id = tt.id AND p.group_number = ?) THEN 0
+                        WHEN EXISTS (SELECT 1 FROM tournament_picks p WHERE p.round_id = r.id AND p.team_id = tt.id) THEN 2
+                        ELSE 1
+                    END,
+                    tt.vip DESC, tt.queued_at, tt.id
+                LIMIT 1 FOR UPDATE
+            `, [t.id, membership.group_number]);
             if (next) {
                 replacementId = next.id;
                 deadline = Date.now() + stage.checkin_replacement_minutes * 60000;

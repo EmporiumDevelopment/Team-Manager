@@ -21,6 +21,7 @@ import { attachCheckIn, isCheckInInteraction, handleCheckInInteraction } from '.
 import { isCaptainTransferInteraction, handleCaptainTransferInteraction } from './tournament/captainTransfer.js';
 import { isVipInteraction, handleVipInteraction } from './tournament/vipTickets.js';
 import { isResultSubmitInteraction, handleResultSubmitInteraction } from './tournament/resultSubmit.js';
+import { attachPicks, isPickInteraction, handlePickInteraction } from './tournament/picks.js';
 import { startPanel } from './panel/server.js';
 import { revokeUserSessions } from './panel/auth.js';
 import { getManagerRoleId } from './services/botManager.js';
@@ -55,6 +56,7 @@ client.once(Events.ClientReady, () => {
     announcePendingUpdate(client).catch(error => console.error("[updater] Update notice failed:", error));
     attachTournamentDiscord(client);
     attachCheckIn(client);
+    attachPicks(client);
     startTournamentScheduler(client);
     try {
         startPanel(client);
@@ -153,6 +155,16 @@ client.on(Events.InteractionCreate, async interaction => {
         } catch (error) {
             console.error("Error handling check-in:", error);
             return safeReply(interaction, "Something went wrong checking in. The error has been logged.");
+        }
+    }
+
+    // Day picks: a captain presses a group (day) their team can play
+    if (interaction.isButton() && isPickInteraction(interaction.customId)) {
+        try {
+            return await handlePickInteraction(interaction);
+        } catch (error) {
+            console.error("Error handling a day pick:", error);
+            return safeReply(interaction, "Something went wrong saving your pick. The error has been logged.");
         }
     }
 

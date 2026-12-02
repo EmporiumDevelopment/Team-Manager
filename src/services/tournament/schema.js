@@ -369,6 +369,39 @@ const TABLES = [
         INDEX idx_activity_guild (guild_id, id),
         INDEX idx_activity_tournament (tournament_id, id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // Day picks (see picks.js): before a stage with more than one group is drawn,
+    // captains press every group (day) they can play. One round per stage.
+    `CREATE TABLE IF NOT EXISTS tournament_pick_rounds (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        tournament_id INT NOT NULL,
+        stage_order INT NOT NULL,
+        stage_name VARCHAR(60) NOT NULL,
+        group_count INT NOT NULL,
+        status ENUM('open', 'closed', 'drawn', 'cancelled') NOT NULL DEFAULT 'open',
+        channel_id VARCHAR(30) DEFAULT NULL,
+        message_id VARCHAR(30) DEFAULT NULL,
+        opened_at BIGINT NOT NULL,
+        closed_at BIGINT DEFAULT NULL,
+        reminded_at BIGINT DEFAULT NULL,
+        UNIQUE KEY uq_pick_round (tournament_id, stage_order)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    // When a team first picked in a round (first come, first served) and its last change.
+    `CREATE TABLE IF NOT EXISTS tournament_pick_teams (
+        round_id INT NOT NULL,
+        team_id INT NOT NULL,
+        first_picked_at BIGINT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        PRIMARY KEY (round_id, team_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS tournament_picks (
+        round_id INT NOT NULL,
+        team_id INT NOT NULL,
+        group_number INT NOT NULL,
+        PRIMARY KEY (round_id, team_id, group_number)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 // Columns added after a table first shipped. CREATE TABLE IF NOT EXISTS doesn't touch
@@ -489,6 +522,9 @@ const COLUMNS = [
     ["tournaments", "winners_announced_at", "BIGINT DEFAULT NULL"],
     ["tournaments", "winners_message_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "archived_at", "BIGINT DEFAULT NULL"],
+    // Put on the waitlist by a day-picks draw (no room on its days, or no picks), so a
+    // redraw puts it back in the running.
+    ["tournament_teams", "draw_bumped", "TINYINT NOT NULL DEFAULT 0"],
 ];
 
 async function ensureColumn(db, table, column, definition) {

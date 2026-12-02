@@ -11,6 +11,7 @@ import { ROLES as SCHEDULE_ROLES, dayTitle, formatClock, formatDay, gameTimes, s
 import { PENALTY_KINDS, PENALTY_PRESETS, penaltyLabel } from "../services/tournament/penalties.js";
 import { MAPS, MAX_ROTATION, mapRotation } from "../services/tournament/matchday.js";
 import { MAX_PRIZE_PLACES, ordinal, prizeExtras, prizePlaces } from "../services/tournament/prizes.js";
+import { ROUND_LABELS } from "../services/tournament/picks.js";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -895,28 +896,123 @@ function planTable(plan, gamesUrl = null) {
 </tr>`).join("")}</tbody></table>`;
 }
 
-export function drawPage({ ctx, t, preview, stages, teamNames }) {
+// One line about a round of day picks, with a link to its page.
+function roundSummary(url, round, view) {
+    const picked = view ? `${view.picked.length}/${view.eligible} teams picked` : "";
+    return `<div class="row-between"><p class="muted small">Day picks ${badge(ROUND_LABELS[round.status], round.status === "open" ? "registration" : round.status === "drawn" ? "ok" : "closed")} ${h(picked)}${view?.missing.length ? ` · <b>${view.missing.length} still to pick</b>` : ""}</p>
+  <a class="button" href="${url}/picks/${round.id}">Day picks</a></div>`;
+}
+
+// Draw page card: send the first stage's day picks, or follow the round.
+function firstPicksCard(url, t, preview, offer, round, view) {
+    if (round) {
+        const out = preview.picks ? preview.picks.waitlist.length + preview.picks.noPick.length : 0;
+        return `<section class="card">
+  <h2>Day picks · ${h(round.stage_name)}</h2>
+  ${roundSummary(url, round, view)}
+  ${preview.picks ? `<p class="muted small">The draw places teams from their picks: fewest days first, then whoever picked first. Drawn now, <b>${preview.picks.placed}</b> teams get a group${out ? ` and <b>${out}</b> go on the waitlist` : ""}.</p>` : ""}
+  ${offer.blocker ? "" : `<form method="post" action="${url}/picks" data-confirm="Send the day picks again? The groups are re-planned from the accepted teams; picks already made are kept."><button>Resend day picks</button></form>`}
+</section>`;
+    }
+    return `<section class="card">
+  <h2>Day picks</h2>
+  <p class="muted small">Each group plays on its own day (from the schedule). Send the ${offer.groupCount > 1 ? `${h(offer.groupCount)} groups of the ${h(offer.stageName)}` : "groups"} to the captains and they press every day they can play. The draw then places teams that can play the fewest days first, then whoever picked first. Teams that don't pick, or whose days are full, go on the waitlist.</p>
+  ${offer.blocker ? `<p class="muted small">${h(offer.blocker)}</p>` : `<form method="post" action="${url}/picks" data-confirm="Send day picks for ${h(offer.groupCount)} groups to the captains? Picks are posted in the announcements channel.">
+  <button class="primary">Send day picks</button></form>`}
+  <p class="muted small">Skip this to draw the groups at random.</p>
+</section>`;
+}
+
+export function drawPage({ ctx, t, preview, stages, teamNames, rounds = [], roundViews = new Map(), offer = null }) {
     const url = base(ctx.guild, t);
     const drawn = stages.length > 0;
+    const roundFor = order => rounds.find(r => r.stage_order === order && r.status !== "cancelled") ?? null;
     const button = preview.blocker
         ? `<p class="flash err">${h(preview.blocker)}</p>`
-        : `<form method="post" action="${url}/draw" data-confirm="${drawn ? "Redraw every group? The current draw is thrown away." : "Draw groups now? Settings lock and the tournament starts."}">
+        : `<form method="post" action="${url}/draw" data-confirm="${drawn ? "Redraw every group? The current draw is thrown away." : `Draw groups now${preview.picks ? " from the day picks" : ""}? Settings lock and the tournament starts.`}">
   <button class="primary">${drawn ? "Redraw groups" : "Draw groups"}</button></form>`;
-    const stageList = stages.map(s => `<section class="card">
-  <div class="row-between"><h2>${h(s.name)} ${badge(s.status, s.status)} ${badge(VISIBILITY_LABELS[s.results_visibility], s.results_visibility)}</h2>
+    const stageList = stages.map((s, i) => {
+        const round = i > 0 ? roundFor(s.stage_order) : null;
+        const waiting = !s.groups.length && s.status === "pending" && stages[i - 1]?.status === "completed";
+        const empty = waiting
+            ? `<p class="muted">${h(stages[i - 1].name)} has finished.${round ? " Captains are picking their days." : ""} Draw ${h(s.name)} when ready.</p>
+  <div class="actions">${round ? `<a class="button" href="${url}/picks/${round.id}">Day picks</a>` : ""}<form method="post" action="${url}/stages/${s.id}/draw" data-confirm="Draw ${h(s.name)} now${round ? " from the day picks" : ""}?"><button class="primary">Draw ${h(s.name)}</button></form></div>`
+            : `<p class="muted">Filled when the previous stage finishes.</p>`;
+        return `<section class="card">
+  <div class="row-between"><h2>${h(s.name)} ${badge(waiting ? "waiting for draw" : s.status, waiting ? "wait" : s.status)} ${badge(VISIBILITY_LABELS[s.results_visibility], s.results_visibility)}</h2>
   ${s.groups.length ? `<a class="button" href="${url}/stages/${s.id}">Results</a>` : ""}</div>
-  ${s.groups.length ? `<div class="groups">${s.groups.map(g => `<div class="group"><h4>${groupDot(s, g)}${h(groupLabel(s, g))} <span class="muted">(${g.teamIds.length})</span></h4><ol>${g.teamIds.map(id => `<li>${h(teamNames.get(id) ?? id)}</li>`).join("")}</ol></div>`).join("")}</div>` : `<p class="muted">Filled when the previous stage finishes.</p>`}
-</section>`).join("");
+  ${s.groups.length ? `<div class="groups">${s.groups.map(g => `<div class="group"><h4>${groupDot(s, g)}${h(groupLabel(s, g))} <span class="muted">(${g.teamIds.length})</span></h4><ol>${g.teamIds.map(id => `<li>${h(teamNames.get(id) ?? id)}</li>`).join("")}</ol></div>`).join("")}</div>` : empty}
+  ${round && s.groups.length ? roundSummary(url, round, roundViews.get(s.stage_order)) : ""}
+</section>`;
+    }).join("");
+    const first = roundFor(1);
+    const picksCard = !drawn && offer && t.status === "closed" ? firstPicksCard(url, t, preview, offer, first, roundViews.get(1)) : "";
     const body = `<h1>Groups &amp; results</h1>
+${picksCard}
 <section class="card">
   <h2>${drawn ? "Draw" : "Plan"} for ${preview.teamCount} accepted teams</h2>
   ${preview.plan.length ? planTable(drawn ? stages : preview.plan, drawn ? url : null) : `<p class="muted">Not enough teams to plan stages.</p>`}
   ${drawn ? "" : `<p class="muted small">The finals play ${h(Number(t.finals_games) > 0 ? t.finals_games : t.games_per_stage)} games; change it with <b>Games in the finals</b> in <a href="${url}/settings">Settings</a>. After the draw each stage's games can be changed here until it finishes.</p>`}
-  <p class="muted small">Up to ${h(t.teams_per_group)} teams per group. The top teams of each group go through; leftover slots go to the best of the rest (wildcards). ${drawn ? "You can redraw until the first result is entered." : ""}</p>
+  <p class="muted small">Up to ${h(t.teams_per_group)} teams per group. The top teams of each group go through; leftover slots go to the best of the rest (wildcards). Stages over several days open day picks for their teams when the stage before finishes. ${drawn ? "You can redraw until the first result is entered." : ""}</p>
+  ${drawn && first ? roundSummary(url, first, roundViews.get(1)) : ""}
   ${t.status === "completed" ? "" : button}
 </section>
 ${stageList}`;
     return tournamentLayout({ ctx, t, active: "groups", title: "Groups & results", body });
+}
+
+// Day picks for one stage: the days, who picked what (first come first), who hasn't
+// (to chase up), and what a draw would do right now.
+export function picksPage({ ctx, t, view, names, projection, teamNames }) {
+    const url = base(ctx.guild, t);
+    const { round, days, picked, missing } = view;
+    const open = round.status === "open";
+    const live = ["open", "closed"].includes(round.status);
+    const captain = team => (team.is_bot ? "bot" : h(names.get(team.captain_discord_id) ?? team.captain_discord_id));
+    const dayLabel = d => `${h(d.label)}${d.startsAt ? ` <span class="muted">· ${h(formatDay(d.startsAt))} ${h(formatClock(d.startsAt))}</span>` : ""}`;
+    const sizes = projection?.groups.map(g => g.length) ?? [];
+    const remind = open && missing.length
+        ? `<form method="post" action="${url}/picks/${round.id}/remind" data-confirm="Message the ${missing.length} captain${missing.length === 1 ? "" : "s"} who haven't picked?"><button>Remind ${missing.length} captain${missing.length === 1 ? "" : "s"}</button></form>`
+        : "";
+    const drawForm = !live ? "" : round.stage_order === 1
+        ? `<a class="button primary" href="${url}/draw">Draw groups</a>`
+        : projection?.stageId ? `<form method="post" action="${url}/stages/${projection.stageId}/draw" data-confirm="Draw ${h(round.stage_name)} now from these picks?"><button class="primary">Draw ${h(round.stage_name)}</button></form>` : "";
+    const actions = live ? `<div class="actions">
+  <form method="post" action="${url}/picks/${round.id}/${open ? "close" : "open"}"${open ? ` data-confirm="Close picks? Captains can't change them any more."` : ""}><button>${open ? "Close picks" : "Reopen picks"}</button></form>
+  <form method="post" action="${url}/picks/${round.id}/repost"><button>Repost message</button></form>
+  ${drawForm}
+</div>` : "";
+
+    const dayRows = days.map((d, i) => `<tr><td>${dayLabel(d)}</td><td>${d.count}</td><td>${d.only || "—"}</td>${projection ? `<td>${sizes[i] ?? 0}</td>` : ""}</tr>`).join("");
+    const missingRows = missing.map(team => `<tr><td>${h(team.name)} <span class="muted">[${h(team.tag)}]</span></td><td>${captain(team)}</td><td>${badge(TEAM_STATUS_LABELS[team.status] ?? team.status, team.status === "accepted" ? "ok" : "wait")}</td></tr>`).join("");
+    const pickedRows = picked.map((p, i) => `<tr><td class="muted">${i + 1}</td><td>${h(p.team.name)} <span class="muted">[${h(p.team.tag)}]</span>${p.team.vip ? ` ${badge("VIP", "vip")}` : ""}</td><td>${captain(p.team)}</td>
+  <td>${p.picks.map(n => h(days[n - 1]?.label ?? `Group ${n}`)).join(", ")} <span class="muted">(${p.picks.length})</span></td><td class="muted">${h(formatTime(p.firstAt))}</td></tr>`).join("");
+    const outNames = ids => ids.map(id => h(teamNames.get(id) ?? id)).join(", ");
+    const projectionText = !projection ? "" : projection.firstStage
+        ? (projection.out.length ? `<p class="muted small">Drawn now, these teams go on the waitlist (no room on their days, or no picks): ${outNames(projection.out)}.</p>` : `<p class="muted small">Drawn now, every team gets a group.</p>`)
+        : [
+            projection.out.length ? `<p class="muted small">Drawn now, these qualifiers have no room on their days and lose their place: ${outNames(projection.out)}.</p>` : `<p class="muted small">Drawn now, every qualifier gets a group.</p>`,
+            projection.movedIn.length ? `<p class="muted small">Moving up in their place: ${outNames(projection.movedIn)}.</p>` : "",
+        ].join("");
+    const messageLink = round.channel_id && round.message_id
+        ? ` (<a href="https://discord.com/channels/${h(t.guild_id)}/${h(round.channel_id)}/${h(round.message_id)}">open it</a>)` : "";
+
+    const body = `<div class="row-between"><h1>Day picks · ${h(round.stage_name)} ${badge(ROUND_LABELS[round.status], open ? "registration" : round.status === "drawn" ? "ok" : "closed")}</h1>${actions}</div>
+<p class="muted small">Captains press every group they can play on the message in Discord${messageLink}. The draw places teams that can play the fewest days first, then whoever picked first. ${round.stage_order === 1 ? "Teams that don't pick, or whose days are full, go on the waitlist." : "Qualifiers that don't pick can go on any day; a qualifier whose days are all full loses its place to the next best team that can play."}${round.reminded_at ? ` Last reminder sent ${h(formatTime(round.reminded_at))}.` : ""}</p>
+<section class="card">
+  <h2>Days</h2>
+  <div class="scroll"><table class="compact"><thead><tr><th>Group</th><th>Can play</th><th>Only this day</th>${projection ? "<th>Drawn now</th>" : ""}</tr></thead><tbody>${dayRows}</tbody></table></div>
+  ${projectionText}
+</section>
+<section class="card">
+  <div class="row-between"><h2>Not picked yet (${missing.length})</h2>${remind}</div>
+  ${missing.length ? `<div class="scroll"><table class="compact"><thead><tr><th>Team</th><th>Captain</th><th>Status</th></tr></thead><tbody>${missingRows}</tbody></table></div>` : `<p class="muted">Every team has picked.</p>`}
+</section>
+<section class="card">
+  <h2>Picked (${picked.length})</h2>
+  ${picked.length ? `<div class="scroll"><table class="compact"><thead><tr><th>#</th><th>Team</th><th>Captain</th><th>Can play</th><th>First picked</th></tr></thead><tbody>${pickedRows}</tbody></table></div>` : `<p class="muted">No picks yet.</p>`}
+</section>`;
+    return tournamentLayout({ ctx, t, active: "groups", title: `Day picks · ${round.stage_name}`, crumb: [["Groups & results", `${url}/draw`], [`Day picks · ${round.stage_name}`]], body });
 }
 
 function standingsTable(standings, games) {
@@ -989,7 +1085,7 @@ export function stagePage({ ctx, t, stage, templates = [], revert = null, waitin
     const gamesForm = stage.status !== "completed" ? `<form method="post" action="${url}/stages/${stage.id}/games" class="inline-form">
   <input type="number" name="games" min="1" max="20" value="${h(stage.games)}" class="num" aria-label="Games in this stage"><button>Set games</button></form>` : "";
     const advance = stage.status === "active"
-        ? `<form method="post" action="${url}/stages/${stage.id}/advance" data-confirm="Finish ${h(stage.name)}? Qualifiers are drawn into the next stage and results here lock.">
+        ? `<form method="post" action="${url}/stages/${stage.id}/advance" data-confirm="Finish ${h(stage.name)}? Results here lock and the qualifiers go through: straight into the next stage's groups, or to its day picks when it runs over several days.">
   <button class="primary">Finish stage &amp; advance</button></form>`
         : "";
     const groups = stage.groups.map(g => {

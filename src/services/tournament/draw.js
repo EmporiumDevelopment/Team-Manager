@@ -1,32 +1,63 @@
 import { q, placeholders, withTransaction, TournamentError } from "./db.js";
 import { planStages, splitIntoGroups } from "./stages.js";
-import { computeStandings, scoringFor, selectQualifiers } from "./scoring.js";
+import { compareRows, computeStandings, scoringFor, selectQualifiers } from "./scoring.js";
 import { emit } from "./events.js";
 import { penaltiesFor } from "./penalties.js";
+import { placeTeams } from "./placement.js";
+import { cancelRound, markRoundDrawn, openStagePicks, roundForStage, roundPicks } from "./picks.js";
 
 // Group draws and stage progression. Drawing plans every stage from the number of
-// accepted teams (see stages.js), fills the first stage's groups at random and starts
-// the tournament. Until a result is entered the draw can be redone. Advancing a stage
-// takes the qualifiers from the standings and draws them into the next stage's groups.
+// accepted teams (see stages.js), fills the first stage's groups and starts the
+// tournament. Until a result is entered the draw can be redone. Finishing a stage takes
+// the qualifiers from the standings into the next stage: straight away when it's a
+// single group, else after its day picks (picks.js), when staff draw it.
+//
+// Groups are filled at random, or from the day picks when a stage has them: teams that
+// can play the fewest days first, then whoever picked first (placement.js).
+
+// The finals can be longer (e.g. 6 games instead of 4).
+function withFinalsGames(t, plan) {
+    return plan.map(s => (s.name === "Finals" && Number(t.finals_games) > 0 ? { ...s, games: Number(t.finals_games) } : s));
+}
+
+// First stage from day picks: teams with picks are placed, the rest wait.
+// Returns { groups, placed, waitlist (no room on their days), noPick }.
+async function firstStagePlacement(conn, t, round, ids) {
+    const all = await roundPicks(round.id, conn);
+    const teams = ids.length ? await q(conn, `SELECT id, vip FROM tournament_teams WHERE id IN (${placeholders(ids)})`, ids) : [];
+    const entrants = teams.filter(team => all.get(team.id)?.picks.length)
+        .map(team => ({ id: team.id, vip: Boolean(team.vip), picks: all.get(team.id).picks, pickedAt: all.get(team.id).firstAt }));
+    const result = placeTeams(entrants, round.group_count, Number(t.teams_per_group));
+    const entered = new Set(entrants.map(e => e.id));
+    return { groups: result.groups, placed: result.placed.length, waitlist: result.unplaced, noPick: ids.filter(id => !entered.has(id)) };
+}
 
 // What a draw would produce right now, and why it can't happen (blocker) if it can't.
+// With day picks the placement is worked out too (it's random among equals, so a
+// preview's groups can differ from the draw; who gets a place doesn't).
 export async function previewDraw(t, conn = null) {
-    const accepted = await q(conn, "SELECT id FROM tournament_teams WHERE tournament_id = ? AND status = 'accepted'", [t.id]);
+    // Teams a day-picks draw put on the waitlist are back in the running for a redraw.
+    const accepted = await q(conn, `SELECT id FROM tournament_teams WHERE tournament_id = ?
+        AND (status = 'accepted' OR (status = 'waitlisted' AND draw_bumped = 1)) ORDER BY id`, [t.id]);
     const ids = accepted.map(r => r.id);
     const [{ n: results }] = await q(conn, `
         SELECT COUNT(*) AS n FROM tournament_results r JOIN tournament_groups g ON g.id = r.group_id WHERE g.tournament_id = ?
     `, [t.id]);
     const needed = Math.max(2, t.min_teams);
+    const round = await roundForStage(t.id, 1, conn);
+    const picks = round && round.status !== "cancelled" ? await firstStagePlacement(conn, t, round, ids) : null;
 
     let blocker = null;
     if (t.status === "in_progress" && Number(results)) blocker = "Results have been entered, so the draw is locked.";
     else if (!["closed", "in_progress"].includes(t.status)) blocker = "Close registration before drawing groups.";
     else if (ids.length < needed) blocker = `Need at least ${needed} accepted teams (have ${ids.length}).`;
+    else if (picks && picks.placed < 2) blocker = `Only ${picks.placed} team${picks.placed === 1 ? "" : "s"} picked days so far.`;
 
-    // The finals can be longer (e.g. 6 games instead of 4).
-    const plan = planStages(ids.length, t.teams_per_group, t.games_per_stage)
-        .map(s => (s.name === "Finals" && Number(t.finals_games) > 0 ? { ...s, games: Number(t.finals_games) } : s));
-    return { ids, teamCount: ids.length, plan, blocker, isRedraw: t.status === "in_progress" };
+    // With picks the first stage has exactly the round's groups (one per day offered).
+    const tpg = Number(t.teams_per_group);
+    const count = picks ? Math.max(picks.placed, (round.group_count - 1) * tpg + 1) : ids.length;
+    const plan = withFinalsGames(t, planStages(count, tpg, t.games_per_stage));
+    return { ids, teamCount: ids.length, plan, blocker, isRedraw: t.status === "in_progress", round: picks ? round : null, picks };
 }
 
 async function insertGroups(conn, tournamentId, stageId, teamGroups) {
@@ -66,8 +97,11 @@ async function recordedSpaces(conn, tournamentId) {
 }
 
 // Draws (or redraws, while no results exist) every stage plan and the first stage's groups.
+export const NO_ROOM_REASON = stageName => `Every day your team picked for ${stageName} is full, so it's on the waitlist. If a spot opens on a day you picked, your team is first in line for it.`;
+export const NO_PICK_REASON = stageName => `Your team didn't pick any days for ${stageName}, so it wasn't drawn into a group and is on the waitlist.`;
+
 export async function drawGroups(tournament) {
-    const { firstStageId, oldSpaces } = await withTransaction(async conn => {
+    const { firstStageId, oldSpaces, bumped, roundId, stageName } = await withTransaction(async conn => {
         const [t] = await q(conn, "SELECT * FROM tournaments WHERE id = ? FOR UPDATE", [tournament.id]);
         const preview = await previewDraw(t, conn);
         if (preview.blocker) throw new TournamentError(preview.blocker);
@@ -82,16 +116,41 @@ export async function drawGroups(tournament) {
             `, [t.id, i + 1, stage.name, stage.groupCount, stage.advancePerGroup, stage.wildcards, stage.games, i === 0 ? "active" : "pending"]);
             if (i === 0) {
                 first = inserted.insertId;
-                await insertGroups(conn, t.id, first, splitIntoGroups(preview.ids, stage.groupCount));
+                await insertGroups(conn, t.id, first, preview.picks ? preview.picks.groups : splitIntoGroups(preview.ids, stage.groupCount));
             }
         }
+
+        // Day picks: teams that are placed are in (again, after a redraw); the rest wait.
+        // No room on their days: ahead of the existing waitlist, in sign-up order. No picks: at the back.
+        const out = [];
+        if (preview.picks) {
+            const name = preview.plan[0].name;
+            await q(conn, `UPDATE tournament_teams SET status = 'accepted', status_reason = NULL, draw_bumped = 0
+                WHERE tournament_id = ? AND status = 'waitlisted' AND draw_bumped = 1`, [t.id]);
+            for (const id of preview.picks.waitlist) {
+                await q(conn, "UPDATE tournament_teams SET status = 'waitlisted', draw_bumped = 1, status_reason = ?, queued_at = registered_at WHERE id = ?",
+                    [NO_ROOM_REASON(name), id]);
+                out.push({ id, reason: NO_ROOM_REASON(name) });
+            }
+            for (const id of preview.picks.noPick) {
+                await q(conn, "UPDATE tournament_teams SET status = 'waitlisted', draw_bumped = 1, status_reason = ?, queued_at = NOW() WHERE id = ?",
+                    [NO_PICK_REASON(name), id]);
+                out.push({ id, reason: NO_PICK_REASON(name) });
+            }
+            await markRoundDrawn(conn, preview.round.id);
+        }
         await q(conn, "UPDATE tournaments SET status = 'in_progress' WHERE id = ?", [t.id]);
-        return { firstStageId: first, oldSpaces: spaces };
+        return { firstStageId: first, oldSpaces: spaces, bumped: out, roundId: preview.round?.id ?? null, stageName: preview.plan[0].name };
     });
     const updated = { ...tournament, status: "in_progress" };
     emit("spacesObsolete", { tournament: updated, spaces: oldSpaces });
     emit("changed", { tournament: updated });
     emit("stageReady", { tournament: updated, stageId: firstStageId });
+    if (roundId) {
+        emit("picks", { tournament: updated, roundId, kind: "drawn" });
+        emit("picksOutcome", { tournament: updated, stageName, waitlisted: bumped, lost: [], movedIn: [] });
+    }
+    return { waitlisted: bumped.length };
 }
 
 // Saves the Discord role / channels the bot created for a group (null clears).
@@ -178,18 +237,17 @@ export async function advanceStage(tournament, stageId) {
     }
 
     const next = stages[index + 1];
+    // A next stage over several days waits for its day picks; staff draw it (drawStage).
+    const awaitingPicks = Boolean(next) && Number(next.group_count) > 1;
     await withTransaction(async conn => {
         await q(conn, "UPDATE tournament_stages SET status = 'completed' WHERE id = ?", [stage.id]);
         if (!next) {
             await q(conn, "UPDATE tournaments SET status = 'completed' WHERE id = ?", [tournament.id]);
             return;
         }
-        const penalties = await penaltiesFor(groupIds);
-        const standings = stage.groups.map(g => computeStandings(g.teamIds, results.filter(r => r.group_id === g.id), scoringFor(tournament), penalties.filter(p => p.group_id === g.id)));
-        const qualifiers = selectQualifiers(standings, stage.advance_per_group, stage.wildcards);
+        if (awaitingPicks) return;
+        const { qualifiers, vips } = await stageEntrants(conn, tournament, stage, next, results);
         // Teams that bought a VIP place in the next stage join the qualifiers, spread evenly over its lobbies.
-        const vips = (await q(conn, "SELECT id FROM tournament_teams WHERE tournament_id = ? AND vip_stage = ? AND status = 'accepted'",
-            [tournament.id, next.stage_order])).map(r => r.id).filter(id => !qualifiers.includes(id));
         const groups = splitIntoGroups(qualifiers, next.group_count);
         splitIntoGroups(vips, next.group_count).forEach((extra, i) => groups[i].push(...extra));
         await insertGroups(conn, tournament.id, next.id, groups);
@@ -199,8 +257,86 @@ export async function advanceStage(tournament, stageId) {
     // The finished stage's group roles and channels go; the next stage gets its own.
     emit("stageFinished", { tournament: updated, stageId: stage.id });
     emit("changed", { tournament: updated });
+    if (awaitingPicks) {
+        await openStagePicks(updated, next);
+        return { ...next, awaitingPicks: true };
+    }
     if (next) emit("stageReady", { tournament: updated, stageId: next.id });
     return next ?? null;
+}
+
+// Who goes from a finished stage into the next: the qualifiers (standings order per
+// group, then wildcards), the next best teams after them (best first), and VIP teams
+// that bought a place in the next stage.
+async function stageEntrants(conn, tournament, stage, next, results = null) {
+    const groupIds = stage.groups.map(g => g.id);
+    const rows = results ?? (groupIds.length ? await q(conn, `SELECT * FROM tournament_results WHERE group_id IN (${placeholders(groupIds)})`, groupIds) : []);
+    const penalties = await penaltiesFor(groupIds);
+    const standings = stage.groups.map(g => computeStandings(g.teamIds, rows.filter(r => r.group_id === g.id), scoringFor(tournament), penalties.filter(p => p.group_id === g.id)));
+    const qualifiers = selectQualifiers(standings, stage.advance_per_group, stage.wildcards);
+    const active = new Set((await q(conn, "SELECT id FROM tournament_teams WHERE tournament_id = ? AND status = 'accepted'", [tournament.id])).map(r => r.id));
+    const reserves = standings.flat().filter(row => !row.dq && !qualifiers.includes(row.teamId) && active.has(row.teamId))
+        .sort(compareRows).map(row => row.teamId);
+    const vips = (await q(conn, "SELECT id FROM tournament_teams WHERE tournament_id = ? AND vip_stage = ? AND status = 'accepted'",
+        [tournament.id, next.stage_order])).map(r => r.id).filter(id => !qualifiers.includes(id));
+    return { qualifiers, reserves, vips };
+}
+
+async function stagePlacement(conn, tournament, previous, stage) {
+    const { qualifiers, reserves, vips } = await stageEntrants(conn, tournament, previous, stage);
+    const round = await roundForStage(tournament.id, stage.stage_order, conn);
+    const picks = round && round.status !== "cancelled" ? await roundPicks(round.id, conn) : new Map();
+    const groupCount = Number(stage.group_count);
+    const everyDay = Array.from({ length: groupCount }, (_, i) => i + 1);
+    const entry = (id, vip = false) => {
+        const p = picks.get(id)?.picks.filter(g => g <= groupCount);
+        return p?.length ? { id, vip, picks: p, pickedAt: picks.get(id).firstAt } : { id, vip, picks: everyDay, pickedAt: null };
+    };
+    const entrants = [...vips.map(id => entry(id, true)), ...qualifiers.map(id => entry(id))];
+    const capacity = Math.max(Number(tournament.teams_per_group), Math.ceil(entrants.length / groupCount));
+    const result = placeTeams(entrants, groupCount, capacity, { reserves: reserves.map(id => entry(id)) });
+    return { round, result, qualifiers, vips };
+}
+
+// What drawing a stage waiting for its picks would do: { groups, lost, movedIn }, or
+// null when the stage isn't waiting.
+export async function previewStageDraw(tournament, stageId) {
+    const stages = await getStructure(tournament.id);
+    const index = stages.findIndex(s => s.id === Number(stageId));
+    const stage = stages[index];
+    if (!stage || index === 0 || stage.status !== "pending" || stage.groups.length || stages[index - 1].status !== "completed") return null;
+    const { result } = await stagePlacement(null, tournament, stages[index - 1], stage);
+    return { groups: result.groups, lost: result.unplaced, movedIn: result.reservesIn };
+}
+
+// Draws a later stage that was waiting for its day picks. Qualifiers (and VIP teams)
+// are placed by their picks (no picks: any day). A qualifier that can't be placed loses
+// the place to the next best team of the stage before that can play a day with room.
+export async function drawStage(tournament, stageId) {
+    const stages = await getStructure(tournament.id);
+    const index = stages.findIndex(s => s.id === Number(stageId));
+    const stage = stages[index];
+    if (!stage) throw new TournamentError("Stage not found.");
+    if (index === 0) throw new TournamentError("The first stage is drawn with Draw groups.");
+    if (stage.status !== "pending" || stage.groups.length) throw new TournamentError(`${stage.name} has already been drawn.`);
+    const previous = stages[index - 1];
+    if (previous.status !== "completed") throw new TournamentError(`Finish ${previous.name} first.`);
+
+    const outcome = await withTransaction(async conn => {
+        const [locked] = await q(conn, "SELECT status FROM tournament_stages WHERE id = ? FOR UPDATE", [stage.id]);
+        const [{ n }] = await q(conn, "SELECT COUNT(*) AS n FROM tournament_groups WHERE stage_id = ?", [stage.id]);
+        if (locked?.status !== "pending" || Number(n)) throw new TournamentError(`${stage.name} has already been drawn.`);
+        const { round, result } = await stagePlacement(conn, tournament, previous, stage);
+        await insertGroups(conn, tournament.id, stage.id, result.groups);
+        await q(conn, "UPDATE tournament_stages SET status = 'active' WHERE id = ?", [stage.id]);
+        if (round && round.status !== "cancelled") await markRoundDrawn(conn, round.id);
+        return { lost: result.unplaced, movedIn: result.reservesIn, roundId: round?.id ?? null };
+    });
+    emit("changed", { tournament });
+    emit("stageReady", { tournament, stageId: stage.id });
+    if (outcome.roundId) emit("picks", { tournament, roundId: outcome.roundId, kind: "drawn" });
+    emit("picksOutcome", { tournament, stageName: stage.name, waitlisted: [], lost: outcome.lost, movedIn: outcome.movedIn });
+    return { ...stage, status: "active", ...outcome };
 }
 
 // What reverting this stage would do, or null when it can't be reverted:
@@ -213,6 +349,11 @@ export function revertPlan(tournament, stages, stageId) {
     const stage = stages[index];
     if (!stage) return null;
     if (stage.status === "active" && index > 0) return { kind: "back", stage, previous: stages[index - 1] };
+    // A stage still waiting for its day picks (the one before has finished, nothing runs).
+    if (stage.status === "pending" && !stage.groups.length && index > 0 && stages[index - 1].status === "completed"
+        && tournament.status === "in_progress" && !stages.some(s => s.status === "active")) {
+        return { kind: "back", stage, previous: stages[index - 1] };
+    }
     if (stage.status === "completed" && index === stages.length - 1 && tournament.status === "completed") return { kind: "reopen", stage, previous: stage };
     return null;
 }
@@ -227,7 +368,10 @@ export async function revertStage(tournament, stageId) {
     const { stage, previous } = plan;
     let spaces = null;
     let resultMessageIds = [];
+    let cancelledRound = null;
     await withTransaction(async conn => {
+        // The stage's day picks stop (kept, in case it's finished again).
+        if (plan.kind === "back") cancelledRound = await cancelRound(conn, tournament.id, stage.stage_order);
         if (plan.kind === "reopen") {
             await q(conn, "UPDATE tournament_stages SET status = 'active' WHERE id = ?", [stage.id]);
             await q(conn, "UPDATE tournaments SET status = 'in_progress', winners_announced_at = NULL, winners_message_id = NULL WHERE id = ?", [tournament.id]);
@@ -255,6 +399,7 @@ export async function revertStage(tournament, stageId) {
     });
     const updated = { ...tournament, status: "in_progress", ...(plan.kind === "reopen" ? { winners_announced_at: null, winners_message_id: null } : {}) };
     if (spaces) emit("spacesObsolete", { tournament: updated, spaces, resultMessageIds });
+    if (cancelledRound) emit("picks", { tournament: updated, roundId: cancelledRound.id, kind: "cancelled" });
     emit("changed", { tournament: updated });
     // The stage that runs again gets its group roles and channels back.
     emit("stageRestored", { tournament: updated, stageId: previous.id });

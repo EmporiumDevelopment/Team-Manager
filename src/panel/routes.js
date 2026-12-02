@@ -14,7 +14,11 @@ import {
     acceptTeam, deleteTeam, fillSlots, getTeam, listRosterRequests, listTeams, removeTeam, requireTeam, reviewRosterRequest, rosterFlags, setChecks, setVip,
     verificationQueue,
 } from "../services/tournament/teams.js";
-import { advanceStage, drawGroups, getStructure, previewDraw, revertPlan, revertStage, setStageGames } from "../services/tournament/draw.js";
+import {
+    advanceStage, drawGroups, drawStage, getStructure, previewDraw, previewStageDraw, revertPlan, revertStage, setStageGames,
+} from "../services/tournament/draw.js";
+import * as Picks from "../services/tournament/picks.js";
+import { postPickMessage, remindMissing } from "../tournament/picks.js";
 import { getGroupDetail, getStageStandings, saveGroupResults, setVisibility, VISIBILITY_LABELS } from "../services/tournament/results.js";
 import {
     addBan, blockApplicant, listApplicationBlocks, listBans, removeBan, unblockApplicant,
@@ -814,16 +818,79 @@ export function guildRouter(client) {
     // ---------- draw, stages, results ----------
 
     tournament.get("/draw", async (req, res) => {
-        const [preview, stages, teams] = await Promise.all([previewDraw(req.t), getStructure(req.t.id), listTeams(req.t.id)]);
+        const [preview, stages, teams, rounds, offer] = await Promise.all([
+            previewDraw(req.t), getStructure(req.t.id), listTeams(req.t.id), Picks.listRounds(req.t.id), Picks.firstStageOffer(req.t),
+        ]);
         const teamNames = new Map(teams.map(team => [team.id, `${team.name} [${team.tag}]`]));
-        res.send(views.drawPage({ ctx: req.ctx, t: req.t, preview, stages, teamNames }));
+        const roundViews = new Map();
+        for (const round of rounds.filter(r => ["open", "closed"].includes(r.status))) roundViews.set(round.stage_order, await Picks.getRoundView(req.t, round));
+        res.send(views.drawPage({ ctx: req.ctx, t: req.t, preview, stages, teamNames, rounds, roundViews, offer }));
     });
 
     tournament.post("/draw", (req, res, next) => { req.backPath = "/draw"; next(); }, action(async req => {
         const redraw = req.t.status === "in_progress";
-        await drawGroups(req.t);
+        const { waitlisted } = await drawGroups(req.t);
         log(req, `🎲 Groups ${redraw ? "redrawn" : "drawn"} for **${req.t.name}**`);
-        return { ok: redraw ? "Groups redrawn." : "Groups drawn. The tournament has started." };
+        const extra = waitlisted ? ` ${waitlisted} team${waitlisted === 1 ? "" : "s"} went to the waitlist (no room on their days, or no days picked).` : "";
+        return { ok: `${redraw ? "Groups redrawn." : "Groups drawn. The tournament has started."}${extra}` };
+    }));
+
+    // ---------- day picks ----------
+
+    tournament.get("/picks/:roundId", async (req, res, next) => {
+        try {
+            const round = await Picks.requireRound(req.t, req.params.roundId);
+            const view = await Picks.getRoundView(req.t, round);
+            const names = await memberNames(req.guild, [...view.picked.map(p => p.team.captain_discord_id), ...view.missing.map(team => team.captain_discord_id)]);
+            let projection = null;
+            if (["open", "closed"].includes(round.status)) {
+                if (round.stage_order === 1) {
+                    const preview = await previewDraw(req.t);
+                    if (preview.picks) projection = { groups: preview.picks.groups, out: [...preview.picks.waitlist, ...preview.picks.noPick], movedIn: [], firstStage: true };
+                } else {
+                    const stage = (await getStructure(req.t.id)).find(s => s.stage_order === round.stage_order);
+                    const p = stage ? await previewStageDraw(req.t, stage.id) : null;
+                    if (p) projection = { groups: p.groups, out: p.lost, movedIn: p.movedIn, firstStage: false, stageId: stage.id };
+                }
+            }
+            const teamNames = new Map((await listTeams(req.t.id)).map(team => [team.id, team.name]));
+            res.send(views.picksPage({ ctx: req.ctx, t: req.t, view, names, projection, teamNames }));
+        } catch (error) {
+            if (error instanceof TournamentError) return next();
+            next(error);
+        }
+    });
+
+    tournament.post("/picks", (req, res, next) => { req.backPath = "/draw"; next(); }, action(async req => {
+        const round = await Picks.openFirstStagePicks(req.t);
+        log(req, `📅 Day picks for **${req.t.name}** · ${round.stage_name} sent (${round.group_count} groups)`);
+        return { redirect: `${req.baseUrl}/picks/${round.id}`, ok: `Day picks sent for ${round.group_count} groups. Captains can pick now.` };
+    }));
+
+    tournament.post("/picks/:roundId/:op", action(async req => {
+        const round = await Picks.requireRound(req.t, req.params.roundId);
+        const op = req.params.op;
+        if (op === "close" || op === "open") {
+            await Picks.setRoundOpen(req.t, round.id, op === "open");
+            log(req, `📅 Day picks for **${req.t.name}** · ${round.stage_name} ${op === "open" ? "reopened" : "closed"}`);
+            return { ok: op === "open" ? "Picks reopened." : "Picks closed. Captains can't change them now." };
+        }
+        if (op === "repost") {
+            if (!["open", "closed"].includes(round.status)) throw new TournamentError("These picks are finished.");
+            if (!(await postPickMessage(client, req.t.id, req.guild.id, round.id))) throw new TournamentError("Set an announcements or sign-up channel first.");
+            return { ok: "Day picks message posted again." };
+        }
+        if (op !== "remind") throw new TournamentError("Unknown action.");
+        const { sent, missing } = await remindMissing(client, req.t, round);
+        log(req, `📅 Reminded ${sent} captain${sent === 1 ? "" : "s"} to pick days for **${req.t.name}** · ${round.stage_name}`);
+        return { ok: missing ? `Reminded ${sent} of ${missing} captains who haven't picked.` : "Every team has picked." };
+    }));
+
+    tournament.post("/stages/:stageId/draw", (req, res, next) => { req.backPath = "/draw"; next(); }, action(async req => {
+        const stage = await drawStage(req.t, req.params.stageId);
+        const changes = stage.lost.length ? ` ${stage.lost.length} qualifier${stage.lost.length === 1 ? "" : "s"} had no room on their days; ${stage.movedIn.length} next-best team${stage.movedIn.length === 1 ? "" : "s"} moved up.` : "";
+        log(req, `🎲 ${stage.name} of **${req.t.name}** drawn`);
+        return { redirect: `${req.baseUrl}/stages/${stage.id}`, ok: `${stage.name} drawn.${changes}` };
     }));
 
     tournament.get("/stages/:stageId", async (req, res, next) => {
@@ -1084,7 +1151,11 @@ export function guildRouter(client) {
 
     tournament.post("/stages/:stageId/advance", stageBack, action(async req => {
         const next = await advanceStage(req.t, req.params.stageId);
-        log(req, next ? `➡️ **${req.t.name}** advanced to ${next.name}` : `🏁 **${req.t.name}** completed`);
+        log(req, next ? `➡️ **${req.t.name}** advanced to ${next.name}${next.awaitingPicks ? " (day picks open)" : ""}` : `🏁 **${req.t.name}** completed`);
+        if (next?.awaitingPicks) {
+            const round = await Picks.roundForStage(req.t.id, next.stage_order);
+            return { redirect: `${req.baseUrl}/picks/${round.id}`, ok: `Stage finished. Day picks for ${next.name} are open: draw it when the captains have picked.` };
+        }
         return next
             ? { redirect: `${req.baseUrl}/stages/${next.id}`, ok: `${next.name} drawn.` }
             : { redirect: `${req.baseUrl}/draw`, ok: "Tournament completed." };
