@@ -44,7 +44,8 @@ const fmtDate = d => (d ? new Date(d).toLocaleString("en-GB", { dateStyle: "medi
 const badge = (text, kind) => `<span class="badge badge-${h(kind)}">${h(text)}</span>`;
 const count = n => (n ? `<span class="count">${h(n)}</span>` : "");
 
-function layout({ title, user, guild, crumbs = [], flash = {}, body, nav }) {
+// width: "narrow" for form pages, "wide" for tables; either way the page is centred.
+function layout({ title, user, guild, crumbs = [], flash = {}, body, nav, width = "wide" }) {
     const avatar = user?.avatar ? `https://cdn.discordapp.com/avatars/${h(user.id)}/${h(user.avatar)}.png?size=64` : null;
     const trail = [`<a href="/">Panel</a>`, ...crumbs.map(([label, href]) => (href ? `<a href="${h(href)}">${h(label)}</a>` : `<span>${h(label)}</span>`))].join(" › ");
     const content = `${user ? `<nav class="crumbs">${trail}</nav>` : ""}
@@ -64,7 +65,7 @@ function layout({ title, user, guild, crumbs = [], flash = {}, body, nav }) {
   ${user ? `<div class="me">${avatar ? `<img src="${avatar}" alt="">` : ""}<span>${h(user.name)}</span>
     <form method="post" action="/logout"><button class="link" title="Log out">${icon("sign-out")}<span>Log out</span></button></form></div>` : ""}
 </header>
-${nav ? `<div class="with-nav"><aside class="sidenav">${nav}</aside><main>${content}</main></div>` : `<main>${content}</main>`}
+${nav ? `<div class="with-nav"><aside class="sidenav">${nav}</aside><main><div class="page page-${h(width)}">${content}</div></main></div>` : `<main>${content}</main>`}
 </body></html>`;
 }
 
@@ -99,14 +100,41 @@ ${navLink(`${base(guild)}/activity?t=${t.id}`, "clock-counter-clockwise", "Staff
 ${t.test_mode ? navLink(`${url}/test`, "list-checks", "Test tools", active === "test") : ""}`;
 }
 
-function tournamentLayout({ ctx, t, active, title, crumb, body }) {
+function tournamentLayout({ ctx, t, active, title, crumb, body, width }) {
     return layout({
-        ...ctx,
+        ...ctx, width,
         title: `${t.name} · ${title}`,
         crumbs: [[ctx.guild.name, base(ctx.guild)], [t.name, base(ctx.guild, t)], ...(crumb ?? [[title]])],
         nav: tournamentNav(ctx.guild, t, active, ctx.nav),
         body,
     });
+}
+
+
+// ---------- page building blocks ----------
+
+// A settings card: a header (title and what it does), the fields, and a footer with a
+// hint on the left and the buttons on the right. With `action` the whole card is one
+// form; without, `buttons` brings its own forms.
+function settingCard({ title, desc = "", body = "", note = "", buttons = `<button class="primary">Save</button>`, action = null, id = null }) {
+    const inner = `<header class="setting-head"><h2>${title}</h2>${desc ? `<p>${desc}</p>` : ""}</header>
+  ${body ? `<div class="setting-body">${body}</div>` : ""}
+  <footer class="setting-foot"><p>${note}</p><div class="actions">${buttons}</div></footer>`;
+    return `<section class="card setting"${id ? ` id="${id}"` : ""}>${action ? `<form method="post" action="${action}">${inner}</form>` : inner}</section>`;
+}
+
+// A page in sections: each has an icon header (title and a line on what it holds),
+// then its cards. Pages with three or more sections get a jump bar that stays at the
+// top and lights up the section being read.
+// list: [{ id, title, icon, desc, html }], empty sections are left out.
+function sections(list, { links = null } = {}) {
+    const shown = list.filter(x => x && x.html);
+    const bar = (links ?? shown.length > 2)
+        ? `<nav class="section-links" data-section-links>${shown.map(x => `<a href="#${x.id}">${icon(x.icon)}${h(x.title)}</a>`).join("")}</nav>` : "";
+    return `${bar}${shown.map(x => `<section class="page-section" id="${x.id}">
+  <div class="section-head"><span class="section-icon">${icon(x.icon)}</span><div><h3>${h(x.title)}</h3>${x.desc ? `<p>${x.desc}</p>` : ""}</div></div>
+  ${x.html}
+</section>`).join("\n")}`;
 }
 
 // ---------- login / messages ----------
@@ -149,39 +177,32 @@ export function guildHomePage({ user, guild, flash, tournaments }) {
   <td>${h(t.accepted_count)}/${h(t.max_teams)}</td>
   <td class="muted">${fmtDate(t.created_at)}</td>
 </tr>`;
+    const table = list => `<div class="scroll"><table><thead><tr><th>Name</th><th>Status</th><th>Teams</th><th>Created</th></tr></thead><tbody>${list.map(row).join("")}</tbody></table></div>`;
     const current = tournaments.filter(t => !finished(t));
     const history = tournaments.filter(finished);
-    const rows = current.map(row).join("");
-    const historyCard = history.length ? `<section class="card"><h2>History</h2>
-  <p class="muted small">Finished tournaments stay here with their teams, results and standings. Open one to review it, or bring its channels back with <b>Reinstate on Discord</b> on its overview.</p>
-  <div class="scroll"><table><thead><tr><th>Name</th><th>Status</th><th>Teams</th><th>Created</th></tr></thead><tbody>${history.map(row).join("")}</tbody></table></div>
-</section>` : "";
-    return layout({
-        title: guild.name, user, guild, flash,
-        crumbs: [[guild.name]],
-        nav: guildNav(guild, "tournaments"),
-        body: `<h1>Tournaments</h1>
-<div class="split">
-<div class="grow">
-<section class="card">
-  ${current.length ? `<div class="scroll"><table><thead><tr><th>Name</th><th>Status</th><th>Teams</th><th>Created</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">${history.length ? "No tournament is running. Create the next one to get started." : "No tournaments yet. Create one to get started."}</p>`}
-</section>
-${historyCard}
-</div>
-<section class="card side">
-  <h2>New tournament</h2>
-  <form method="post" action="/g/${h(guild.id)}/tournaments" class="stack">
-    <label>Name<input name="name" required maxlength="100"></label>
-    <label>Max teams<input name="max_teams" type="number" min="2" max="512" value="64"></label>
-    <label>Min teams to draw groups<input name="min_teams" type="number" min="2" max="512" value="16"></label>
-    <label>VIP tickets<input name="vip_tickets" type="number" min="0" max="512" value="0"></label>
+    const create = settingCard({
+        title: "New tournament", action: `/g/${h(guild.id)}/tournaments`,
+        desc: "Rules and information start from a preset you can edit. More settings are in the tournament's Settings.",
+        body: `<label>Name<input name="name" required maxlength="100"></label>
+    <div class="grid-form pair">
+      <label>Max teams<input name="max_teams" type="number" min="2" max="512" value="64"></label>
+      <label>Min teams to draw groups<input name="min_teams" type="number" min="2" max="512" value="16"></label>
+      <label>VIP tickets<input name="vip_tickets" type="number" min="0" max="512" value="0"></label>
+    </div>
     <label class="check"><input type="checkbox" name="channels" value="1" checked> Create a Discord category with its channels</label>
-    <label class="check"><input type="checkbox" name="test_mode" value="1"> Test mode (fill with bot teams to rehearse)</label>
-    <button class="primary">Create</button>
-  </form>
-  <p class="muted small">Rules and information start from a preset you can edit. More settings are in the tournament's Settings.</p>
-</section></div>`,
+    <label class="check"><input type="checkbox" name="test_mode" value="1"> Test mode (fill with bot teams to rehearse)</label>`,
+        buttons: `<button class="primary">Create</button>`,
     });
+    const body = `<h1>Tournaments</h1>
+${sections([
+        { id: "current", title: "Running & upcoming", icon: "trophy", desc: "Open a tournament to manage it.",
+            html: `<section class="card">${current.length ? table(current) : `<p class="muted">${history.length ? "No tournament is running. Create the next one below." : "No tournaments yet. Create one below."}</p>`}</section>` },
+        { id: "new", title: "New tournament", icon: "plus", desc: "Start the next one.", html: create },
+        { id: "history", title: "History", icon: "clock-counter-clockwise",
+            desc: "Finished tournaments stay here with their teams, results and standings. Open one to review it, or bring its channels back with <b>Reinstate on Discord</b> on its overview.",
+            html: history.length ? `<section class="card">${table(history)}</section>` : "" },
+    ], { links: false })}`;
+    return layout({ title: guild.name, user, guild, flash, crumbs: [[guild.name]], nav: guildNav(guild, "tournaments"), body, width: "narrow" });
 }
 
 // Discord-style log text for the panel: mentions become names, **bold** stays bold.
@@ -225,21 +246,16 @@ export function activityPage({ user, guild, flash, rows, more, people, tournamen
 }
 
 export function guildSettingsPage({ user, guild, flash, logChannelId, logProblem = null, channels }) {
-    return layout({
-        title: "Settings", user, guild, flash,
-        crumbs: [[guild.name, base(guild)], ["Settings"]],
-        nav: guildNav(guild, "settings"),
-        body: `<h1>Server settings</h1>
-<section class="card narrow-left">
-  <h2>Tournament logs</h2>
-  <p class="muted small">Registrations, reviews, roster changes, draws, results, bans, blocks and captain roles are logged here instead of the general bot logs.</p>
-  ${logProblem ? `<p class="flash err">${h(logProblem)}</p>` : ""}
-  <form method="post" action="/g/${h(guild.id)}/settings/logs" class="stack">
-    ${channelSelect("channel_id", channels, logChannelId, { required: false, empty: "Use the general bot logs" })}
-    <button>Save</button>
-  </form>
-</section>`,
-    });
+    const body = `<h1>Server settings</h1>
+${sections([{
+        id: "logs", title: "Logs", icon: "list-checks", desc: "Where the bot reports what happens in this server's tournaments.",
+        html: settingCard({
+            title: "Tournament logs", action: `/g/${h(guild.id)}/settings/logs`,
+            desc: "Registrations, reviews, roster changes, draws, results, bans, blocks and captain roles are logged here instead of the general bot logs.",
+            body: `${logProblem ? `<p class="flash err">${h(logProblem)}</p>` : ""}<label class="short-field">Channel${channelSelect("channel_id", channels, logChannelId, { required: false, empty: "Use the general bot logs" })}</label>`,
+        }),
+    }])}`;
+    return layout({ title: "Settings", user, guild, flash, crumbs: [[guild.name, base(guild)], ["Settings"]], nav: guildNav(guild, "settings"), body, width: "narrow" });
 }
 
 function blocksSection(guild, blocks, names) {
@@ -249,14 +265,15 @@ function blocksSection(guild, blocks, names) {
   <td class="muted">${h(names.get(b.created_by) ?? b.created_by ?? "")} · ${fmtDate(b.created_at)}</td>
   <td><form method="post" action="/g/${h(guild.id)}/blocks/${h(b.discord_id)}/delete"><button class="small">Unblock</button></form></td>
 </tr>`).join("");
-    return `<section class="card"><h2>Blocked from applying</h2>
-${blocks.length ? `<table><thead><tr><th>User</th><th>Reason</th><th>Added</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">Nobody is blocked.</p>`}
-<p class="muted small">Blocked users can't send applications or roster edits in any tournament here, but can still play on someone else's team. Block someone from a team on the Registrations page, or by ID here.</p>
-<form method="post" action="/g/${h(guild.id)}/blocks" class="inline-form">
-  <input name="discord_id" inputmode="numeric" maxlength="25" placeholder="Discord user ID" required>
-  <input name="reason" maxlength="500" placeholder="Reason (optional)">
-  <button class="danger">Block</button>
-</form></section>`;
+    return `<section class="card">${blocks.length ? `<div class="scroll"><table><thead><tr><th>User</th><th>Reason</th><th>Added</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">Nobody is blocked.</p>`}</section>
+${settingCard({
+        title: "Block someone", action: `/g/${h(guild.id)}/blocks`,
+        desc: "Or block someone from a team on the Registrations page.",
+        body: `<div class="grid-form pair">
+      <label>Discord user ID<input name="discord_id" inputmode="numeric" maxlength="25" required></label>
+      <label>Reason (optional)<input name="reason" maxlength="500"></label></div>`,
+        buttons: `<button class="danger">Block</button>`,
+    })}`;
 }
 
 export function bansPage({ user, guild, flash, bans, blocks, names }) {
@@ -267,24 +284,22 @@ export function bansPage({ user, guild, flash, bans, blocks, names }) {
   <td class="muted">${h(names.get(b.created_by) ?? b.created_by ?? "")} · ${fmtDate(b.created_at)}</td>
   <td><form method="post" action="/g/${h(guild.id)}/bans/${b.id}/delete" data-confirm="Lift this ban?"><button class="danger small">Lift</button></form></td>
 </tr>`).join("");
-    return layout({
-        title: "Ban list", user, guild, flash,
-        crumbs: [[guild.name, base(guild)], ["Ban list"]],
-        nav: guildNav(guild, "bans"),
-        body: `<h1>Ban list</h1>
-<div class="split">
-<section class="card grow"><h2>Banned from tournaments</h2>
-${bans.length ? `<table><thead><tr><th>Player ID</th><th>Discord</th><th>Reason</th><th>Added</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="muted">Nobody is banned.</p>`}
-<p class="muted small">Teams with a banned player or captain are denied automatically when they register or edit their roster.</p></section>
-<section class="card side"><h2>Add ban</h2>
-<form method="post" action="/g/${h(guild.id)}/bans" class="stack">
-  <label>PUBG player ID<input name="game_id" inputmode="numeric" maxlength="15"></label>
-  <label>Discord user ID<input name="discord_id" inputmode="numeric" maxlength="25"></label>
-  <label>Reason<input name="reason" maxlength="500"></label>
-  <button class="danger">Ban</button>
-</form><p class="muted small">Fill in either or both IDs.</p></section></div>
-${blocksSection(guild, blocks, names)}`,
+    const add = settingCard({
+        title: "Add ban", action: `/g/${h(guild.id)}/bans`, desc: "Fill in either or both IDs.",
+        body: `<div class="grid-form pair">
+      <label>PUBG player ID<input name="game_id" inputmode="numeric" maxlength="15"></label>
+      <label>Discord user ID<input name="discord_id" inputmode="numeric" maxlength="25"></label></div>
+    <label>Reason<input name="reason" maxlength="500"></label>`,
+        buttons: `<button class="danger">Ban</button>`,
     });
+    const body = `<h1>Ban list</h1>
+${sections([
+        { id: "bans", title: "Banned from tournaments", icon: "prohibit", desc: "Teams with a banned player or captain are denied automatically when they register or edit their roster.",
+            html: `<section class="card">${bans.length ? `<div class="scroll"><table><thead><tr><th>Player ID</th><th>Discord</th><th>Reason</th><th>Added</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="muted">Nobody is banned.</p>`}</section>${add}` },
+        { id: "blocks", title: "Blocked from applying", icon: "users-three", desc: "Blocked users can't send applications or roster edits in any tournament here, but can still play on someone else's team.",
+            html: blocksSection(guild, blocks, names) },
+    ])}`;
+    return layout({ title: "Ban list", user, guild, flash, crumbs: [[guild.name, base(guild)], ["Ban list"]], nav: guildNav(guild, "bans"), body, width: "narrow" });
 }
 
 // ---------- server: staff & permissions ----------
@@ -292,36 +307,35 @@ ${blocksSection(guild, blocks, names)}`,
 export function staffPage({ user, guild, flash, staff, masterId, names, roleMembers, permissions }) {
     const url = `${base(guild)}/staff`;
     const name = id => h(names.get(id) ?? "member who left");
-    const boxes = (selected = []) => Object.entries(permissions).map(([key, label]) =>
-        `<label class="check"><input type="checkbox" name="perm_${key}" value="1"${selected.includes(key) ? " checked" : ""}> ${h(label)}</label>`).join("");
+    const boxes = (selected = []) => `<div class="check-grid">${Object.entries(permissions).map(([key, label]) =>
+        `<label class="check"><input type="checkbox" name="perm_${key}" value="1"${selected.includes(key) ? " checked" : ""}> ${h(label)}</label>`).join("")}</div>`;
     const listed = new Set([masterId, ...staff.map(s => s.user_id)]);
     const waiting = roleMembers.filter(m => !listed.has(m.id));
     const rows = staff.map(s => `<details class="card staff-row">
   <summary><strong>${name(s.user_id)}</strong> <span class="muted small">${s.permissions.length ? s.permissions.map(p => h(p)).join(", ") : "view only"}</span></summary>
-  <form method="post" action="${url}/${h(s.user_id)}" class="stack">${boxes(s.permissions)}<div class="actions"><button class="small">Save</button></div></form>
+  <form method="post" action="${url}/${h(s.user_id)}" class="stack">${boxes(s.permissions)}<div class="actions"><button class="small primary">Save</button></div></form>
   <form method="post" action="${url}/${h(s.user_id)}/delete" data-confirm="Remove ${name(s.user_id)} from the panel?"><button class="small danger">Remove from staff</button></form>
 </details>`).join("");
-    return layout({
-        title: "Staff", user, guild, flash,
-        crumbs: [[guild.name, base(guild)], ["Staff"]],
-        nav: guildNav(guild, "staff"),
-        body: `<h1>Staff</h1>
-<p class="muted small">Choose who can use the panel for this server and what each person may do. Someone with nothing ticked can look but not change anything. Everyone can claim their own schedule slots.</p>
-<div class="split">
-<div class="grow">
-  <section class="card"><h2>Master</h2>
-    ${masterId ? `<p><strong>${name(masterId)}</strong> has every permission and manages this list.</p>`
+    const master = `<section class="card">
+    ${masterId ? `<div class="setting-state"><span class="dot on"></span><div><b>${name(masterId)}</b><p class="muted small">Has every permission and manages this list.</p></div></div>`
         : `<p class="flash err">No master yet. Until the server owner sets one with <code>/botmanager master</code>, everyone with the bot manager role has full access and this list isn't used.</p>`}
-    <p class="muted small">The master is changed with <code>/botmanager master</code> by the server owner or the current master. The bot's developer always has full access, to help with setup.</p></section>
-  ${rows || `<section class="card"><p class="muted">No staff added yet.</p></section>`}
-</div>
-<aside class="side wide-side">
-  <section class="card"><h2>Add staff</h2>
-    <form method="post" action="${url}" class="stack"><label>Member<input name="member" placeholder="Username or user ID" required></label>${boxes([])}<button class="primary">Add</button></form></section>
-  ${masterId && waiting.length ? `<section class="card"><h2>Bot manager role, no access</h2><p class="muted small">These members have the bot manager role but aren't on the staff list, so they can't use the panel. Add them with the permissions they need.</p>
-    <ul class="plain">${waiting.map(m => `<li>@${h(m.displayName)} <span class="muted small">${h(m.user.username)}</span></li>`).join("")}</ul></section>` : ""}
-</aside></div>`,
-    });
+  </section>`;
+    const body = `<h1>Staff</h1>
+${sections([
+        { id: "master", title: "Master", icon: "crown", html: master,
+            desc: "Changed with <code>/botmanager master</code> by the server owner or the current master. The bot's developer always has full access, to help with setup." },
+        { id: "staff", title: "Staff", icon: "users-three",
+            desc: "Who can use the panel for this server and what each may do. Someone with nothing ticked can look but not change anything. Everyone can claim their own schedule slots.",
+            html: (rows || `<section class="card"><p class="muted">No staff added yet.</p></section>`) + settingCard({
+                title: "Add staff", action: url,
+                body: `<label class="short-field">Member<input name="member" placeholder="Username or user ID" required></label>${boxes([])}`,
+                buttons: `<button class="primary">Add</button>`,
+            }) },
+        { id: "waiting", title: "Bot manager role, no access", icon: "prohibit",
+            desc: "These members have the bot manager role but aren't on the staff list, so they can't use the panel. Add them with the permissions they need.",
+            html: masterId && waiting.length ? `<section class="card"><ul class="plain">${waiting.map(m => `<li>@${h(m.displayName)} <span class="muted small">${h(m.user.username)}</span></li>`).join("")}</ul></section>` : "" },
+    ], { links: false })}`;
+    return layout({ title: "Staff", user, guild, flash, crumbs: [[guild.name, base(guild)], ["Staff"]], nav: guildNav(guild, "staff"), body, width: "narrow" });
 }
 
 // ---------- server: results sheet templates ----------
@@ -331,24 +345,23 @@ export function sheetsPage({ user, guild, flash, templates }) {
     const cards = templates.map(tp => `<a class="template-card" href="${url}/${tp.id}">
   <img src="${url}/${tp.id}/preview.png?v=${new Date(tp.updated_at).getTime()}" alt="" loading="lazy">
   <span><strong>${h(tp.name)}</strong><span class="muted small">${tp.kind === "teamlist" ? "Team list" : "Results sheet"} · ${tp.width}×${tp.height}</span></span></a>`).join("");
-    return layout({
-        title: "Results sheets", user, guild, flash,
-        crumbs: [[guild.name, base(guild)], ["Results sheets"]],
-        nav: guildNav(guild, "sheets"),
-        body: `<h1>Results sheets</h1>
-<p class="muted small">Upload a background for each part of a tournament (group stage, semi-finals, finals ...). <b>Results sheets</b>: the bot writes the results onto it, one sheet per game and one overall sheet per group. <b>Team lists</b>: a logo and name tile for every team in a stage, e.g. the grand finals line-up. After uploading, open a template to line it up with your design.</p>
-<section class="card">
-  <h2>Upload a template</h2>
-  <form method="post" action="${url}/upload" class="inline-form" data-upload>
-    <input name="name" placeholder="Name, e.g. Group stage" maxlength="80" required>
-    <select name="kind" aria-label="Template type"><option value="results">Results sheet</option><option value="teamlist">Team list</option></select>
-    <input type="file" name="file" accept="image/png,image/jpeg,image/webp" required>
-    <button class="primary">Upload</button>
-  </form>
-  <p class="muted small">PNG, JPG or WebP up to 10 MB. Positions start from the 18-slot Winter Wonderland layouts and scale to your image's size.</p>
-</section>
-${templates.length ? `<div class="template-grid">${cards}</div>` : `<section class="card"><p class="muted">No templates yet.</p></section>`}`,
-    });
+    const upload = settingCard({
+        title: "Upload a template", action: `${url}/upload`,
+        desc: "<b>Results sheets</b>: the bot writes the results onto it, one sheet per game and one overall sheet per group. <b>Team lists</b>: a logo and name tile for every team in a stage, e.g. the grand finals line-up.",
+        body: `<div class="grid-form pair">
+      <label>Name<input name="name" placeholder="e.g. Group stage" maxlength="80" required></label>
+      <label>Type<select name="kind"><option value="results">Results sheet</option><option value="teamlist">Team list</option></select></label></div>
+    <label>Image<input type="file" name="file" accept="image/png,image/jpeg,image/webp" required></label>`,
+        note: "PNG, JPG or WebP up to 10 MB. Positions start from the 18-slot Winter Wonderland layouts and scale to your image's size.",
+        buttons: `<button class="primary">Upload</button>`,
+    }).replace(`<form method="post"`, `<form data-upload method="post"`);
+    const body = `<h1>Results sheets</h1>
+${sections([
+        { id: "templates", title: "Templates", icon: "squares-four", desc: "A background for each part of a tournament (group stage, semi-finals, finals ...). Open one to line it up with your design.",
+            html: templates.length ? `<div class="template-grid">${cards}</div>` : `<section class="card"><p class="muted">No templates yet.</p></section>` },
+        { id: "upload", title: "Upload", icon: "plus", desc: "Add a new background.", html: upload },
+    ], { links: false })}`;
+    return layout({ title: "Results sheets", user, guild, flash, crumbs: [[guild.name, base(guild)], ["Results sheets"]], nav: guildNav(guild, "sheets"), body, width: "narrow" });
 }
 
 function teamListEditor(url, template) {
@@ -440,30 +453,37 @@ export function vipPage({ ctx, t, stages, tickets, names, channels, categories, 
   <td>${x.status === "open" ? `<form method="post" action="${url}/tickets/${x.id}/close" data-confirm="Close this ticket without payment? Its place is freed and the channel deleted."><button class="small">Close</button></form>` : ""}</td>
 </tr>`).join("");
     const select = (name, items, selected, empty, prefix = "") => `<select name="${name}"><option value="">${h(empty)}</option>${items.map(i => `<option value="${h(i.id)}"${i.id === selected ? " selected" : ""}>${prefix}${h(i.name)}</option>`).join("")}</select>`;
+    const notOnSale = stages.some(s => s.onSale) ? "" : `<p class="flash err">Nothing is on sale right now${t.status === "draft" ? ": the group stage goes on sale when registration opens" : ["completed", "cancelled"].includes(t.status) ? ": the tournament is over" : ""}. The VIP message says so too.</p>`;
+    const prices = settingCard({
+        title: "Prices and places", action: `${url}/stages`,
+        desc: "Only the next stage to be drawn is on sale, and tickets stop opening once its places are taken (open tickets hold a place).",
+        body: `${notOnSale}<div class="scroll"><table class="compact"><thead><tr><th>Stage</th><th>Price</th><th>VIP places</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`,
+    });
+    const message = settingCard({
+        title: "VIP message", action: `${url}/post`,
+        desc: t.vip_message_id ? `Posted in <b>#${h(ctx.guild.channels.cache.get(t.vip_channel_id)?.name ?? "deleted channel")}</b>; it updates by itself.` : "Not posted yet.",
+        body: `<label class="short-field">Channel${channelSelect("channel_id", channels, t.vip_channel_id)}</label>`,
+        buttons: `<button class="primary">${t.vip_message_id ? "Post again" : "Post"}</button>`,
+    });
+    const options = settingCard({
+        title: "Ticket channels", action: `${url}/options`,
+        desc: "Where tickets open, who sees them, and how to pay.",
+        body: `<div class="grid-form pair">
+      <label>Category for ticket channels${select("category_id", categories, t.vip_category_id, "No category")}</label>
+      <label>Staff role (sees tickets)${select("role_id", roles, t.vip_role_id, "Bot manager role", "@")}</label></div>
+    <label>Payment details shown in the ticket<textarea name="note" rows="4" maxlength="1000" placeholder="Pay via PayPal: https://paypal.me/...">${h(t.vip_note ?? "")}</textarea></label>`,
+    });
     const body = `<h1>VIP slots</h1>
-<p class="muted small">Players press <b>Buy VIP slot</b> on the VIP message to open a private ticket. Only the next stage to be drawn is on sale, and tickets stop opening once its places are taken (open tickets hold a place). Staff press <b>Mark paid</b> in the ticket: in the first stage the team skips the waitlist; in a later stage it goes straight into that stage when it's drawn.</p>
-${stages.some(s => s.onSale) ? "" : `<p class="flash err">Nothing is on sale right now${t.status === "draft" ? ": the group stage goes on sale when registration opens" : ["completed", "cancelled"].includes(t.status) ? ": the tournament is over" : ""}. The VIP message says so too.</p>`}
-<div class="split">
-<div class="grow">
-  <section class="card"><h2>Prices and places</h2>
-    <form method="post" action="${url}/stages" class="stack">
-      <div class="scroll"><table class="compact"><thead><tr><th>Stage</th><th>Price</th><th>VIP places</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
-      <div class="actions"><button>Save</button></div>
-    </form></section>
-  <section class="card"><h2>Tickets</h2>${tickets.length
-        ? `<div class="scroll"><table class="compact"><thead><tr><th>Buyer</th><th>Team</th><th>Stage</th><th>Status</th><th></th></tr></thead><tbody>${ticketRows}</tbody></table></div>`
-        : `<p class="muted small">No tickets yet.</p>`}</section>
-</div>
-<aside class="side">
-  <section class="card"><h2>VIP message</h2>${t.vip_message_id ? `<p class="muted small">Posted in <b>#${h(ctx.guild.channels.cache.get(t.vip_channel_id)?.name ?? "deleted channel")}</b>; it updates by itself.</p>` : `<p class="muted small">Not posted yet.</p>`}
-    <form method="post" action="${url}/post" class="stack">${channelSelect("channel_id", channels, t.vip_channel_id)}<button>${t.vip_message_id ? "Post again" : "Post"}</button></form></section>
-  <section class="card"><h2>Tickets</h2><form method="post" action="${url}/options" class="stack">
-    <label>Category for ticket channels${select("category_id", categories, t.vip_category_id, "No category")}</label>
-    <label>Staff role (sees tickets)${select("role_id", roles, t.vip_role_id, "Bot manager role", "@")}</label>
-    <label>Payment details shown in the ticket<textarea name="note" rows="4" maxlength="1000" placeholder="Pay via PayPal: https://paypal.me/...">${h(t.vip_note ?? "")}</textarea></label>
-    <button>Save</button></form></section>
-</aside></div>`;
-    return tournamentLayout({ ctx, t, active: "vip", title: "VIP slots", body });
+${sections([
+        { id: "sale", title: "On sale", icon: "star", html: prices,
+            desc: "Players press <b>Buy VIP slot</b> on the VIP message to open a private ticket. Staff press <b>Mark paid</b> in the ticket: in the first stage the team skips the waitlist; in a later stage it goes straight in when it's drawn." },
+        { id: "tickets", title: "Tickets", icon: "list-checks", desc: "Every ticket opened for this tournament.",
+            html: `<section class="card">${tickets.length
+                ? `<div class="scroll"><table class="compact"><thead><tr><th>Buyer</th><th>Team</th><th>Stage</th><th>Status</th><th></th></tr></thead><tbody>${ticketRows}</tbody></table></div>`
+                : `<p class="muted small">No tickets yet.</p>`}</section>` },
+        { id: "discord", title: "Discord", icon: "chat-circle-text", desc: "The message players buy from, and where their tickets go.", html: message + options },
+    ])}`;
+    return tournamentLayout({ ctx, t, active: "vip", title: "VIP slots", body, width: "narrow" });
 }
 
 // ---------- tournament: schedule ----------
@@ -481,7 +501,11 @@ const gameList = (section, day) => {
 function mySlotsCard(schedule, me) {
     const mine = schedule.flatMap(s => s.days.flatMap(d => d.slots.filter(x => x.user_id === me)
         .map(x => `${SCHEDULE_ROLES[x.role]} · ${s.name} · ${d.starts_at ? formatDay(d.starts_at) : "no date yet"}`)));
-    return `<section class="card"><h2>Your slots</h2>${mine.length ? `<ul class="plain">${mine.map(m => `<li>${h(m)}</li>`).join("")}</ul>` : `<p class="muted small">You haven't claimed anything yet.</p>`}</section>`;
+    return `<section class="card">${mine.length ? `<ul class="plain">${mine.map(m => `<li>${h(m)}</li>`).join("")}</ul>` : `<p class="muted small">You haven't claimed anything yet.</p>`}</section>`;
+}
+
+function mySlotsSection(schedule, me) {
+    return { id: "mine", title: "Your slots", icon: "check-circle", desc: "The match days you've said you'll cover.", html: mySlotsCard(schedule, me) };
 }
 
 function stageTabs(url, mode, schedule, current) {
@@ -513,13 +537,15 @@ export function scheduleHomePage({ ctx, t, schedule, me, canEdit }) {
     const url = scheduleUrl(ctx, t);
     const choice = (href, title, text) => `<a class="choice-card" href="${href}"><strong>${title}</strong><span class="muted small">${text}</span></a>`;
     const body = `<h1>Schedule</h1>
-<div class="split">
-<div class="grow"><div class="template-grid">
+${sections([
+        { id: "schedule", title: "Schedule", icon: "calendar-blank", desc: "Each stage's match days and the staff covering them.",
+            html: `<div class="template-grid">
   ${choice(`${url}/view`, "View schedule", "See each stage's match days and staff, and claim the slots you'll cover.")}
   ${canEdit ? choice(`${url}/edit`, "Edit schedule", "Change a stage's dates, info lines and staff slots, or add and remove stages.") : ""}
-</div></div>
-<aside class="side">${mySlotsCard(schedule, me)}</aside></div>`;
-    return tournamentLayout({ ctx, t, active: "calendar", title: "Schedule", body });
+</div>` },
+        mySlotsSection(schedule, me),
+    ])}`;
+    return tournamentLayout({ ctx, t, active: "calendar", title: "Schedule", body, width: "narrow" });
 }
 
 export function scheduleStagesPage({ ctx, t, schedule, me, mode, channels = [] }) {
@@ -531,31 +557,54 @@ export function scheduleStagesPage({ ctx, t, schedule, me, mode, channels = [] }
   <span class="row-between"><strong>${h(s.name)}</strong><span class="team-badges">${s.live ? `<span class="badge badge-vip">Live</span>` : ""}<span class="badge ${open ? "badge-pending" : "badge-ok"}">${open ? `${open} open` : "Staffed"}</span></span></span>
   <span class="muted small">${s.days.length} match day${s.days.length === 1 ? "" : "s"}${s.days[0]?.starts_at ? ` · from ${h(formatDay(s.days[0].starts_at))}` : ""}</span></a>`;
     };
-    const posted = t.schedule_message_id
-        ? `<p class="muted small">Posted in <b>#${h(ctx.guild.channels.cache.get(t.schedule_channel_id)?.name ?? "deleted channel")}</b>; it updates by itself when you change the schedule.</p>`
-        : `<p class="muted small">Not posted yet. Until it is, the schedule shows under the information message${t.info_message_id ? "" : " (once that's posted)"}.</p>`;
-    const side = edit ? `<section class="card"><h2>Schedule message</h2>${posted}
-    <form method="post" action="${url}/post" class="stack">${channelSelect("channel_id", channels, t.schedule_channel_id)}<button class="primary">${t.schedule_message_id ? "Update" : "Post schedule"}</button></form>
-    ${t.schedule_message_id ? `<form method="post" action="${url}/unpost" data-confirm="Delete the schedule message from Discord?"><button class="link small danger-text">Remove from Discord</button></form>` : ""}</section>
-  <section class="card"><h2>Add a stage</h2><form method="post" action="${url}/sections" class="stack"><input name="name" maxlength="60" placeholder="e.g. Quarter finals" required aria-label="Stage name"><button>Add</button></form></section>
-  <section class="card"><h2>Dates</h2><p class="muted small">Give the first match day; the rest follow one a day, in order, at the same time (${h(zoneLabel())}). Change single days after.</p>
-    <form method="post" action="${url}/dates" class="stack"><input type="datetime-local" name="first" required aria-label="First match day"><button>Fill in dates</button></form></section>
-  <section class="card"><h2>Display</h2><form method="post" action="${url}/options" class="stack">
-    <label>Note under the schedule<input name="note" maxlength="200" value="${h(t.schedule_note ?? "")}" placeholder="Games start at 20:00 CET every day!"></label>
-    <label>Banner image link<input name="image_url" maxlength="500" value="${h(t.schedule_image_url ?? "")}" placeholder="https://..."></label>
-    <label>Footer<input name="footer" maxlength="100" value="${h(t.schedule_footer ?? "")}" placeholder="by zero eSport x 6pm Esports"></label>
-    <label class="check"><input type="checkbox" name="show_staff" value="1"${t.schedule_show_staff ? " checked" : ""}> List the staff for each day</label>
-    <button>Save</button></form></section>
-  <section class="card"><h2>Start over</h2><p class="muted small">Plan every stage again from the tournament's settings. Dates and staff claims are lost.</p>
-    <form method="post" action="${url}/rebuild" data-confirm="Plan the schedule again from the tournament's settings? Every stage, date and staff claim is replaced."><button class="danger">Rebuild from settings</button></form></section>`
-        : mySlotsCard(schedule, me);
-    const note = edit ? " Set the times of each stage, then post the schedule to its channel." : "";
-    const body = `<h1>${edit ? "Edit schedule" : "View schedule"}</h1>
-<p class="muted small">Pick a stage.${note}</p>
-<div class="split">
-<div class="grow">${schedule.length ? `<div class="template-grid">${schedule.map(card).join("")}</div>` : `<section class="card"><p class="muted">No stages yet.${edit ? " Add one, or rebuild from the settings." : ""}</p></section>`}</div>
-<aside class="side">${side}</aside></div>`;
-    return tournamentLayout({ ctx, t, active: "calendar", title: edit ? "Edit schedule" : "Schedule", crumb: [["Schedule", url], [edit ? "Edit" : "View"]], body });
+    const stages = {
+        id: "stages", title: "Stages", icon: "tree-structure",
+        desc: `Pick a stage.${edit ? " Set the times of each stage, then post the schedule to its channel." : ""}`,
+        html: schedule.length ? `<div class="template-grid">${schedule.map(card).join("")}</div>` : `<section class="card"><p class="muted">No stages yet.${edit ? " Add one, or rebuild from the settings." : ""}</p></section>`,
+    };
+    if (!edit) {
+        const body = `<h1>View schedule</h1>\n${sections([stages, mySlotsSection(schedule, me)])}`;
+        return tournamentLayout({ ctx, t, active: "calendar", title: "Schedule", crumb: [["Schedule", url], ["View"]], body, width: "narrow" });
+    }
+    const posted = settingCard({
+        title: "Schedule message", action: `${url}/post`,
+        desc: t.schedule_message_id
+            ? `Posted in <b>#${h(ctx.guild.channels.cache.get(t.schedule_channel_id)?.name ?? "deleted channel")}</b>; it updates by itself when you change the schedule.`
+            : `Not posted yet. Until it is, the schedule shows under the information message${t.info_message_id ? "" : " (once that's posted)"}.`,
+        body: `<label class="short-field">Channel${channelSelect("channel_id", channels, t.schedule_channel_id)}</label>`,
+        buttons: `<button class="primary">${t.schedule_message_id ? "Update" : "Post schedule"}</button>`,
+    }) + (t.schedule_message_id ? settingCard({
+        title: "Remove from Discord", desc: "Deletes the schedule message. The schedule stays here.",
+        buttons: `<form method="post" action="${url}/unpost" data-confirm="Delete the schedule message from Discord?"><button class="danger">Remove from Discord</button></form>`,
+    }) : "");
+    const display = settingCard({
+        title: "Display", action: `${url}/options`, desc: "How the schedule message looks.",
+        body: `<label>Note under the schedule<input name="note" maxlength="200" value="${h(t.schedule_note ?? "")}" placeholder="Games start at 20:00 CET every day!"></label>
+    <div class="grid-form pair">
+      <label>Banner image link<input name="image_url" maxlength="500" value="${h(t.schedule_image_url ?? "")}" placeholder="https://..."></label>
+      <label>Footer<input name="footer" maxlength="100" value="${h(t.schedule_footer ?? "")}" placeholder="by zero eSport x 6pm Esports"></label></div>
+    <label class="check"><input type="checkbox" name="show_staff" value="1"${t.schedule_show_staff ? " checked" : ""}> List the staff for each day</label>`,
+    });
+    const plan = settingCard({
+        title: "Add a stage", action: `${url}/sections`,
+        body: `<label class="short-field">Name<input name="name" maxlength="60" placeholder="e.g. Quarter finals" required></label>`,
+        buttons: `<button class="primary">Add</button>`,
+    }) + settingCard({
+        title: "Dates", action: `${url}/dates`,
+        desc: `Give the first match day; the rest follow one a day, in order, at the same time (${h(zoneLabel())}). Change single days after.`,
+        body: `<label class="short-field">First match day<input type="datetime-local" name="first" required></label>`,
+        buttons: `<button class="primary">Fill in dates</button>`,
+    }) + settingCard({
+        title: "Start over", desc: "Plan every stage again from the tournament's settings. Dates and staff claims are lost.",
+        buttons: `<form method="post" action="${url}/rebuild" data-confirm="Plan the schedule again from the tournament's settings? Every stage, date and staff claim is replaced."><button class="danger">Rebuild from settings</button></form>`,
+    });
+    const body = `<h1>Edit schedule</h1>
+${sections([
+        stages,
+        { id: "post", title: "On Discord", icon: "chat-circle-text", desc: "The schedule message and how it looks.", html: posted + display },
+        { id: "plan", title: "Plan", icon: "calendar-blank", desc: "Add stages and fill in their dates.", html: plan },
+    ])}`;
+    return tournamentLayout({ ctx, t, active: "calendar", title: "Edit schedule", crumb: [["Schedule", url], ["Edit"]], body, width: "narrow" });
 }
 
 export function scheduleViewPage({ ctx, t, schedule, section, names, me, canEdit }) {
@@ -567,12 +616,12 @@ export function scheduleViewPage({ ctx, t, schedule, section, names, me, canEdit
     const info = lines.length || section.live ? `<ul class="plain">${lines.map(l => `<li>${h(l)}</li>`).join("")}${section.live ? `<li><span class="badge badge-vip">Live streamed</span>${section.stream_url ? ` <a href="${h(section.stream_url)}" target="_blank" rel="noopener">Watch on ${h(streamSite(section.stream_url))}</a>` : ""}</li>` : ""}</ul>` : "";
     const body = `<div class="row-between"><h1>${h(section.name)}</h1>${canEdit ? `<a class="button" href="${url}/edit/${section.id}">Edit this stage</a>` : ""}</div>
 ${stageTabs(url, "view", schedule, section.id)}
-<div class="split">
-<div class="grow"><section class="card">${info}
-  <div class="schedule-days">${section.days.map(day).join("") || `<p class="muted">No match days.</p>`}</div>
-</section></div>
-<aside class="side">${mySlotsCard(schedule, me)}</aside></div>`;
-    return tournamentLayout({ ctx, t, active: "calendar", title: section.name, crumb: [...modeCrumb(url, "view"), [section.name]], body });
+${sections([
+        { id: "days", title: "Match days", icon: "calendar-blank", desc: "Claim the slots you'll cover.",
+            html: `<section class="card">${info}<div class="schedule-days">${section.days.map(day).join("") || `<p class="muted">No match days.</p>`}</div></section>` },
+        mySlotsSection(schedule, me),
+    ])}`;
+    return tournamentLayout({ ctx, t, active: "calendar", title: section.name, crumb: [...modeCrumb(url, "view"), [section.name]], body, width: "narrow" });
 }
 
 export function scheduleEditPage({ ctx, t, schedule, section, names, me }) {
@@ -596,34 +645,38 @@ export function scheduleEditPage({ ctx, t, schedule, section, names, me }) {
     // Undated stages start the day after the previous stage ends, at the same time.
     const before = schedule.slice(0, schedule.findIndex(s => s.id === section.id)).flatMap(s => s.days).filter(d => d.starts_at).at(-1);
     const firstDefault = section.days[0]?.starts_at ?? (before ? Number(before.starts_at) + 24 * 60 * 60 * 1000 : null);
+    const stage = settingCard({
+        title: "Stage", action: `${url}/sections/${section.id}`, desc: "Its name, stream and the info lines shown on the schedule.",
+        body: `<div class="grid-form pair">
+      <label>Name<input name="name" value="${h(section.name)}" maxlength="60"></label>
+      <label>Stream link (shown when live streamed)<input name="stream_url" maxlength="300" value="${h(section.stream_url ?? "")}" placeholder="https://twitch.tv/yourchannel"></label>
+      <label>Games per day<input type="number" name="games" min="1" max="20" value="${h(section.games ?? 4)}" required></label>
+      <label>Minutes between games<input type="number" name="game_minutes" min="5" max="240" value="${h(section.game_minutes ?? 40)}" required></label></div>
+    <label class="check"><input type="checkbox" name="live" value="1"${section.live ? " checked" : ""}> Live streamed</label>
+    <label>Info lines<textarea name="lines" rows="3" maxlength="600" placeholder="One line each, e.g. 18 teams + 2 vips / lobby">${h(section.info_lines ?? "")}</textarea></label>`,
+        buttons: `<button class="primary">Save stage</button>`,
+    }) + settingCard({
+        title: "Remove stage", desc: `Takes ${h(section.name)} and its match days off the schedule.`,
+        buttons: `<form method="post" action="${url}/sections/${section.id}/delete" data-confirm="Remove ${h(section.name)} and its match days from the schedule?"><button class="danger">Remove stage</button></form>`,
+    });
+    const days = `<section class="card"><div class="schedule-days">${section.days.map(day).join("") || `<p class="muted">No match days.</p>`}</div>
+  <div class="actions"><form method="post" action="${url}/sections/${section.id}/days"><button class="small">Add match day</button></form></div></section>`;
+    const dates = settingCard({
+        title: "Date this stage", action: `${url}/sections/${section.id}/dates`,
+        desc: `${section.days.length} match day${section.days.length === 1 ? "" : "s"}, one group per day. Pick the first day and its first game; the next groups follow on the days after, at the same time (${h(zoneLabel())}).`,
+        body: `<div class="grid-form pair">
+      <label>First game of the first day<input type="datetime-local" name="first" required value="${h(toInput(firstDefault))}"></label>
+      <label>Days between match days<input type="number" name="every" min="0" max="14" value="1" required></label></div>`,
+        buttons: `<button class="primary">Set dates</button>`,
+    });
     const body = `<div class="row-between"><h1>${h(section.name)}</h1><a class="button" href="${url}/view/${section.id}">View this stage</a></div>
 ${stageTabs(url, "edit", schedule, section.id)}
-<div class="split">
-<div class="grow">
-<p class="muted small">Every match day needs a host, a spectator and a results person; add more slots as needed (e.g. 3 spectators, 2 streamers).</p>
-<section class="card">
-  <form method="post" action="${url}/sections/${section.id}" class="stack">
-    <div class="row-between"><input name="name" value="${h(section.name)}" maxlength="60" class="title-input" aria-label="Stage name">
-      <label class="check"><input type="checkbox" name="live" value="1"${section.live ? " checked" : ""}> Live streamed</label></div>
-    <label>Stream link (shown when live streamed)<input name="stream_url" maxlength="300" value="${h(section.stream_url ?? "")}" placeholder="https://twitch.tv/yourchannel"></label>
-    <div class="actions">
-      <label>Games per day<input type="number" name="games" min="1" max="20" value="${h(section.games ?? 4)}" required class="short"></label>
-      <label>Minutes between games<input type="number" name="game_minutes" min="5" max="240" value="${h(section.game_minutes ?? 40)}" required class="short"></label>
-    </div>
-    <textarea name="lines" rows="3" maxlength="600" placeholder="One line each, e.g. 18 teams + 2 vips / lobby">${h(section.info_lines ?? "")}</textarea>
-    <div class="actions"><button class="small">Save stage</button></div>
-  </form>
-  <div class="schedule-days">${section.days.map(day).join("")}</div>
-  <div class="actions"><form method="post" action="${url}/sections/${section.id}/days"><button class="small">Add match day</button></form>
-    <form method="post" action="${url}/sections/${section.id}/delete" data-confirm="Remove ${h(section.name)} and its match days from the schedule?"><button class="small danger">Remove stage</button></form></div>
-</section></div>
-<aside class="side"><section class="card"><h2>Date this stage</h2>
-  <p class="muted small">${section.days.length} match day${section.days.length === 1 ? "" : "s"}, one group per day. Pick the first day and its first game; the next groups follow on the days after, at the same time (${h(zoneLabel())}).</p>
-  <form method="post" action="${url}/sections/${section.id}/dates" class="stack">
-    <label>First game of the first day<input type="datetime-local" name="first" required value="${h(toInput(firstDefault))}"></label>
-    <label>Days between match days<input type="number" name="every" min="0" max="14" value="1" required></label>
-    <button>Set dates</button></form></section></aside></div>`;
-    return tournamentLayout({ ctx, t, active: "calendar", title: `Edit ${section.name}`, crumb: [...modeCrumb(url, "edit"), [section.name]], body });
+${sections([
+        { id: "days", title: "Match days", icon: "calendar-blank", html: days + dates,
+            desc: "Every match day needs a host, a spectator and a results person; add more slots as needed (e.g. 3 spectators, 2 streamers)." },
+        { id: "stage", title: "Stage", icon: "gear-six", desc: "How this stage shows on the schedule.", html: stage },
+    ])}`;
+    return tournamentLayout({ ctx, t, active: "calendar", title: `Edit ${section.name}`, crumb: [...modeCrumb(url, "edit"), [section.name]], body, width: "narrow" });
 }
 
 // ---------- tournament: overview ----------
@@ -687,18 +740,19 @@ function wrapUpCard(ctx, t, final) {
 
 export function overviewPage({ ctx, t, counts, requestCount, logChannelId, schedule, final = null }) {
     const url = base(ctx.guild, t);
+    const head = `<div class="row-between"><h1>${h(t.name)} ${badge(STATUS_LABELS[t.status], t.status)}</h1>${statusActions(ctx.guild, t)}</div>`;
     if (["completed", "cancelled"].includes(t.status)) {
-        const body = `<div class="row-between"><h1>${h(t.name)} ${badge(STATUS_LABELS[t.status], t.status)}</h1>${statusActions(ctx.guild, t)}</div>
+        const body = `${head}
 <div class="stats">
   <a href="${url}/teams?tab=accepted"><b>${counts.accepted}</b><span>teams played</span></a>
   <a href="${url}/draw"><b>${h(final?.stage?.name ?? "—")}</b><span>final stage</span></a>
   <a href="${base(ctx.guild)}/activity?t=${t.id}"><b>Log</b><span>staff activity</span></a>
 </div>
-${wrapUpCard(ctx, t, final)}`;
-        return tournamentLayout({ ctx, t, active: "overview", title: "Overview", crumb: [], body });
+${sections([{ id: "wrapup", title: "Wrap-up", icon: "trophy", desc: "The final standings, then announce the winners and archive the channels.", html: wrapUpCard(ctx, t, final) }])}`;
+        return tournamentLayout({ ctx, t, active: "overview", title: "Overview", crumb: [], body, width: "narrow" });
     }
     const check = (done, label, href) => `<li class="${done ? "done" : ""}">${icon(done ? "check-circle" : "circle-dashed")}<a href="${href}">${h(label)}</a></li>`;
-    const body = `<div class="row-between"><h1>${h(t.name)} ${badge(STATUS_LABELS[t.status], t.status)}</h1>${statusActions(ctx.guild, t)}</div>
+    const body = `${head}
 <div class="stats">
   <a href="${url}/teams?tab=accepted"><b>${counts.accepted}</b>/${h(t.max_teams)}<span>accepted</span></a>
   <a href="${url}/teams?tab=pending"><b>${counts.pending}</b><span>awaiting verification</span></a>
@@ -706,23 +760,25 @@ ${wrapUpCard(ctx, t, final)}`;
   <a href="${url}/teams?tab=accepted"><b>${counts.vipUsed}</b>/${h(t.vip_tickets)}<span>VIP tickets used</span></a>
   <a href="${url}/requests"><b>${requestCount}</b><span>roster changes</span></a>
 </div>
-<div class="split">
-<section class="card grow"><h2>Next step</h2><p>${h(NEXT_STEPS[t.status])}</p>
+${sections([
+        { id: "next", title: "Next step", icon: "squares-four", desc: "What to do now.",
+            html: `<section class="card"><p>${h(NEXT_STEPS[t.status])}</p>
   ${t.registration_opens_at ? `<p class="muted small">Registration opens automatically ${h(formatTime(t.registration_opens_at))}.</p>` : ""}
-  ${t.registration_closes_at ? `<p class="muted small">Registration closes automatically ${h(formatTime(t.registration_closes_at))}.</p>` : ""}
-</section>
-<section class="card side"><h2>Setup checklist</h2><ul class="checklist">
+  ${t.registration_closes_at ? `<p class="muted small">Registration closes automatically ${h(formatTime(t.registration_closes_at))}.</p>` : ""}</section>` },
+        { id: "setup", title: "Setup checklist", icon: "list-checks", desc: "Everything the tournament needs before it starts.",
+            html: `<section class="card"><ul class="checklist">
   ${check(schedule.days && !schedule.undated, schedule.days && schedule.undated ? `Create schedule (${schedule.undated} day${schedule.undated === 1 ? "" : "s"} without a time)` : "Create schedule", `${url}/calendar/edit`)}
   ${check(t.schedule_message_id, "Schedule posted", `${url}/calendar/edit`)}
   ${check(t.signup_message_id, "Sign-up message posted", `${url}/messages`)}
   ${check(t.rules_message_id, "Rules posted", `${url}/messages`)}
   ${check(t.info_message_id, "Information posted", `${url}/messages`)}
   ${check(t.prize_total || prizePlaces(t).some(Boolean) || prizeExtras(t).length, "Prize pool set", `${url}/settings#prizes`)}
-  ${check(t.results_channel_id, "Results channel set", `${url}/settings`)}
-  ${check(t.captain_role_id, "Captain role set", `${url}/settings`)}
+  ${check(t.results_channel_id, "Results channel set", `${url}/settings#discord`)}
+  ${check(t.captain_role_id, "Captain role set", `${url}/settings#discord`)}
   ${check(logChannelId, "Tournament logs channel set", `${base(ctx.guild)}/settings`)}
-</ul></section></div>`;
-    return tournamentLayout({ ctx, t, active: "overview", title: "Overview", crumb: [], body });
+</ul></section>` },
+    ], { links: false })}`;
+    return tournamentLayout({ ctx, t, active: "overview", title: "Overview", crumb: [], body, width: "narrow" });
 }
 
 // ---------- tournament: registrations ----------
@@ -1391,18 +1447,17 @@ export function testToolsPage({ ctx, t, counts, active, checkin, bots }) {
   <a><b>${counts.waitlisted}</b><span>waitlisted</span></a>
   <a><b>${bots}</b><span>bot teams</span></a>
 </div>
-<section class="card">
-  <h2>1. Fill the tournament</h2>
-  ${beforeDraw ? `<form method="post" action="${url}/bots" class="inline-form">
+${sections([
+        { id: "fill", title: "1. Fill the tournament", icon: "users-three", desc: "Bot teams take the free slots first; the rest go on the waitlist (so check-in can pull replacements).",
+            html: `<section class="card">${beforeDraw ? `<form method="post" action="${url}/bots" class="inline-form">
     <input type="number" name="count" min="1" max="256" value="${Math.max(1, t.max_teams - counts.accepted + 4)}" class="num" aria-label="Number of bot teams">
     <button class="primary">Add bot teams</button>
   </form>
-  <p class="muted small">Bot teams take the free slots first; the rest go on the waitlist (so check-in can pull replacements). Then close registration and draw the groups as normal.</p>
+  <p class="muted small">Then close registration and draw the groups as normal.</p>
   <form method="post" action="${url}/bots/remove" class="inline-form" data-confirm="Remove every bot team?"><button class="danger">Remove all bot teams</button></form>`
-    : `<p class="muted small">Groups are drawn, so teams can't be added or removed any more.</p>`}
-</section>
-<section class="card">
-  <h2>2. Check-in</h2>
+        : `<p class="muted small">Groups are drawn, so teams can't be added or removed any more.</p>`}</section>` },
+        { id: "checkin", title: "2. Check-in", icon: "check-circle", desc: "Make bots check in, or miss the deadline, to test replacements.",
+            html: `<section class="card">
   <form method="post" action="${url}/bot-rate" class="inline-form">
     <input type="number" name="percent" min="0" max="100" value="${h(t.bot_checkin_percent ?? 80)}" class="num" aria-label="Bot check-in rate"><span class="muted small">% of bot teams check in by themselves when check-in is sent (and when they move up from the waitlist)</span>
     <button>Save</button>
@@ -1416,15 +1471,14 @@ export function testToolsPage({ ctx, t, counts, active, checkin, bots }) {
     <button class="danger">Unchecked bots miss the deadline now</button>
   </form>
   <p class="muted small">Watch the <a href="${stageLink}/checkin">check-in page</a> and the group announcement channels: missed teams are removed and waitlisted teams move up with their own window. Repeat to test chains of replacements.</p>`
-    : `<p class="muted small">Send check-in from the <a href="${stageLink}/checkin">check-in page</a> first.</p>`}
-</section>
-<section class="card">
-  <h2>3. Results</h2>
-  ${active ? `<form method="post" action="${url}/results" class="inline-form"><button>Fill ${h(active.name)} with random results</button></form>
+        : `<p class="muted small">Send check-in from the <a href="${stageLink}/checkin">check-in page</a> first.</p>`}
+</section>` },
+        { id: "results", title: "3. Results", icon: "trophy", desc: "Fill the games with random results to test advancing.",
+            html: `<section class="card">${active ? `<form method="post" action="${url}/results" class="inline-form"><button>Fill ${h(active.name)} with random results</button></form>
   <p class="muted small">Fills every game that has no results yet, in every group. Then finish the stage on its <a href="${stageLink}">results page</a> to test advancing.</p>`
-    : `<p class="muted small">Draw the groups first.</p>`}
-</section>`;
-    return tournamentLayout({ ctx, t, active: "test", title: "Test tools", body });
+        : `<p class="muted small">Draw the groups first.</p>`}</section>` },
+    ])}`;
+    return tournamentLayout({ ctx, t, active: "test", title: "Test tools", body, width: "narrow" });
 }
 
 // ---------- tournament: Discord messages ----------
@@ -1433,32 +1487,34 @@ export function messagesPage({ ctx, t, channels }) {
     const url = base(ctx.guild, t);
     const postedIn = (channelId, messageId) => (messageId && channels.find(c => c.id === channelId)) || null;
     const signupChannel = postedIn(t.signup_channel_id, t.signup_message_id);
+    const state = posted => `<span class="badge ${posted ? "badge-ok" : "badge-draft"}">${posted ? `Posted in #${h(posted.name)}` : "Not posted yet"}</span>`;
     const editor = kind => {
         const { label } = MESSAGE_KINDS[kind];
         const channelId = t[`${kind}_channel_id`];
         const posted = postedIn(channelId, t[`${kind}_message_id`]);
-        return `<section class="card grow">
-  <div class="row-between"><h2>${h(label)}</h2><span class="muted small">${posted ? `Posted in #${h(posted.name)}` : "Not posted yet"}</span></div>
-  <form method="post" action="${url}/messages/${kind}" class="stack">
-    <textarea name="text" rows="16" maxlength="${MESSAGE_LIMIT}">${h(messageText(t, kind))}</textarea>
-    <label>Channel${channelSelect("channel_id", channels, channelId, { required: false })}</label>
-    <div class="actions">
+        return settingCard({
+            title: `${h(label)} ${state(posted)}`, action: `${url}/messages/${kind}`,
+            body: `<textarea name="text" rows="16" maxlength="${MESSAGE_LIMIT}">${h(messageText(t, kind))}</textarea>
+    <label class="short-field">Channel${channelSelect("channel_id", channels, channelId, { required: false })}</label>`,
+            buttons: `<button name="action" value="reset" class="danger" data-confirm-button="Replace the text with the preset? Your edits are lost.">Reset to preset</button>
       <button name="action" value="save">Save</button>
-      <button name="action" value="post" class="primary">${posted ? "Save &amp; update post" : "Save &amp; post"}</button>
-      <button name="action" value="reset" class="danger" data-confirm-button="Replace the text with the preset? Your edits are lost.">Reset to preset</button>
-    </div>
-  </form>
-</section>`;
+      <button name="action" value="post" class="primary">${posted ? "Save &amp; update post" : "Save &amp; post"}</button>`,
+        });
     };
+    const signup = settingCard({
+        title: `Sign-up message ${state(signupChannel)}`, action: `${url}/signup`,
+        desc: "The message with the Register team and My team buttons. It updates itself as teams sign up. Posting again replaces it.",
+        body: `<label class="short-field">Channel${channelSelect("channel_id", channels, t.signup_channel_id)}</label>`,
+        buttons: `<button class="primary">${signupChannel ? "Post again" : "Post sign-up message"}</button>`,
+    });
+    const format = `Supports Discord formatting: <code>**bold**</code>, <code>*italic*</code>, <code>__underline__</code>, <code># Heading</code>, <code>&gt; quote</code>, and lines starting with <code>•</code> or <code>-</code>. Up to ${MESSAGE_LIMIT} characters. Saving updates a message that's already posted; posting to a different channel moves it.`;
     const body = `<h1>Discord messages</h1>
-<section class="card">
-  <div class="row-between"><h2>Sign-up message</h2><span class="muted small">${signupChannel ? `Posted in #${h(signupChannel.name)}` : "Not posted yet"}</span></div>
-  <p class="muted small">The message with the Register team and My team buttons. It updates itself as teams sign up. Posting again replaces it.</p>
-  <form method="post" action="${url}/signup" class="inline-form">${channelSelect("channel_id", channels, t.signup_channel_id)}<button class="primary">${signupChannel ? "Post again" : "Post sign-up message"}</button></form>
-</section>
-<p class="muted small">Rules and information support Discord formatting: <code>**bold**</code>, <code>*italic*</code>, <code>__underline__</code>, <code># Heading</code>, <code>&gt; quote</code>, and lines starting with <code>•</code> or <code>-</code>. Up to ${MESSAGE_LIMIT} characters each. Saving updates a message that's already posted; posting to a different channel moves it.</p>
-<div class="split">${editor("rules")}${editor("info")}</div>`;
-    return tournamentLayout({ ctx, t, active: "messages", title: "Discord messages", body });
+${sections([
+        { id: "signup", title: "Sign-up", icon: "users-three", desc: "Where teams register.", html: signup },
+        { id: "rules", title: "Rules", icon: "list-checks", desc: format, html: editor("rules") },
+        { id: "info", title: "Information", icon: "chat-circle-text", desc: format, html: editor("info") },
+    ])}`;
+    return tournamentLayout({ ctx, t, active: "messages", title: "Discord messages", body, width: "narrow" });
 }
 
 // ---------- tournament: settings ----------
@@ -1466,13 +1522,14 @@ export function messagesPage({ ctx, t, channels }) {
 // The settings in three cards (tournament, teams, scoring), each its own form: the
 // settings route takes any subset.
 const SETTING_GROUPS = [
-    { title: "Tournament", keys: key => !SETTINGS[key].playerRule && !SETTINGS[key].scoring,
+    { title: "Tournament", desc: "Name, size and how the stages are played.", keys: key => !SETTINGS[key].playerRule && !SETTINGS[key].scoring,
       note: "Games per stage is the default for new stages; each stage's game count can also be changed on its results page. Changing the teams or groups re-plans the schedule. Locks when groups are drawn." },
-    { title: "Teams", keys: key => SETTINGS[key].playerRule, note: "Roster rules for every team. Locks when registration closes." },
+    { title: "Teams", desc: "Roster rules for every team.", keys: key => SETTINGS[key].playerRule, note: "Locks when registration closes." },
     { title: "Scoring", keys: key => SETTINGS[key].scoring, note: "Editable until the tournament ends; standings recalculate." },
 ];
 
 function settingsCards(guild, t) {
+    const url = base(guild, t);
     const locked = ["in_progress", "completed", "cancelled"].includes(t.status);
     const playerLocked = !["draft", "registration"].includes(t.status);
     const over = ["completed", "cancelled"].includes(t.status);
@@ -1489,33 +1546,36 @@ function settingsCards(guild, t) {
         const points = scoring.placement[i + 1];
         return `<label>${ordinal(i + 1)}<input type="number" name="place_${i + 1}" min="0" max="100" value="${points ? h(points) : ""}" placeholder="0"${over ? " disabled" : ""}></label>`;
     }).join("")}</div>`;
-    const scoringCard = `<section class="card"><h2>Scoring</h2>
-  <form method="post" action="${base(guild, t)}/settings" class="stack">
-    <p class="muted small">Points for each finishing place in a game. Leave a place empty for 0 points.</p>
-    ${pointsTable}
-    <label class="short-field">${h(SETTINGS.kill_points.label)}<input type="number" name="kill_points" min="${SETTINGS.kill_points.min}" max="${SETTINGS.kill_points.max}" value="${h(t.kill_points)}"${over ? " disabled" : ""}></label>
-    <div><button class="primary">Save</button></div></form>
-  <p class="muted small">Editable until the tournament ends; standings recalculate.</p></section>`;
-    return SETTING_GROUPS.filter(group => group.title !== "Scoring").map(group => `<section class="card"><h2>${group.title}</h2>
-  <form method="post" action="${base(guild, t)}/settings" class="grid-form${group.title === "Tournament" ? "" : " pair"}">${Object.entries(SETTINGS).filter(([key]) => group.keys(key)).map(field).join("")}<div><button class="primary">Save</button></div></form>
-  <p class="muted small">${h(group.note)}</p></section>`).join("\n") + scoringCard + prizeCard(guild, t);
+    const groupCard = group => settingCard({
+        title: group.title, desc: h(group.desc), action: `${url}/settings`, note: h(group.note),
+        body: `<div class="grid-form pair">${Object.entries(SETTINGS).filter(([key]) => group.keys(key)).map(field).join("")}</div>`,
+    });
+    return {
+        tournament: groupCard(SETTING_GROUPS[0]),
+        teams: groupCard(SETTING_GROUPS[1]),
+        scoring: settingCard({
+            title: "Scoring", desc: "Points for each finishing place in a game. Leave a place empty for 0 points.", action: `${url}/settings`,
+            body: `${pointsTable}<label class="short-field">${h(SETTINGS.kill_points.label)}<input type="number" name="kill_points" min="${SETTINGS.kill_points.min}" max="${SETTINGS.kill_points.max}" value="${h(t.kill_points)}"${over ? " disabled" : ""}></label>`,
+            note: "Editable until the tournament ends; standings recalculate.",
+        }),
+        prizes: prizeCard(guild, t),
+    };
 }
 
 // Prize pool: shown on the information message and in the winners announcement.
 function prizeCard(guild, t) {
     const prizes = prizePlaces(t);
     const places = Math.min(MAX_PRIZE_PLACES, Math.max(5, prizes.length + 2));
-    return `<section class="card" id="prizes"><h2>Prize pool</h2>
-  <form method="post" action="${base(guild, t)}/prizes" class="stack">
-    <label>Total<input name="total" maxlength="100" value="${h(t.prize_total)}" placeholder="e.g. 150€ + 7 x 325 UC"></label>
-    <p class="muted small">Prize for each finishing place. Leave the rest empty.</p>
-    <div class="points-grid prize-grid">${Array.from({ length: places }, (_, i) => `<label>${h(ordinal(i + 1))}<input name="prize_${i + 1}" maxlength="60" value="${h(prizes[i] ?? "")}" placeholder="${i < 3 ? ["50€", "30€", "20€"][i] : ""}"></label>`).join("")}</div>
+    return settingCard({
+        title: "Prize pool", id: "prizes", action: `${base(guild, t)}/prizes`,
+        desc: "Shown under the information message (it updates by itself), in the winners announcement, and in the message each winning captain gets.",
+        body: `<label>Total<input name="total" maxlength="100" value="${h(t.prize_total)}" placeholder="e.g. 150€ + 7 x 325 UC"></label>
+    <div><span class="field-title">Prize for each finishing place</span>
+    <div class="points-grid prize-grid">${Array.from({ length: places }, (_, i) => `<label>${h(ordinal(i + 1))}<input name="prize_${i + 1}" maxlength="60" value="${h(prizes[i] ?? "")}" placeholder="${i < 3 ? ["50€", "30€", "20€"][i] : ""}"></label>`).join("")}</div></div>
     <label>Extra prizes (one per line)<textarea name="extras" rows="3" maxlength="1000" placeholder="10€ for each map winner in the finals&#10;325 UC for the MVP of each qualifier">${h(t.prize_extras)}</textarea></label>
-    <label>How prizes are paid<textarea name="note" rows="3" maxlength="1000" placeholder="Prizes are paid via PayPal to the team manager within two weeks of winning.">${h(t.prize_note)}</textarea></label>
-    <div><button class="primary">Save</button></div>
-  </form>
-  <p class="muted small">Shown under the information message (it updates by itself), in the winners announcement, and in the message each winning captain gets. Save to add more places.</p>
-</section>`;
+    <label>How prizes are paid<textarea name="note" rows="3" maxlength="1000" placeholder="Prizes are paid via PayPal to the team manager within two weeks of winning.">${h(t.prize_note)}</textarea></label>`,
+        note: "Leave unused places empty. Save to add more places.",
+    });
 }
 
 // Map rotation (fills in the room info form) and the first-game reminder.
@@ -1524,123 +1584,129 @@ function matchdayCard(guild, t) {
     const shown = mapRotation(t);
     const games = Math.min(MAX_ROTATION, Math.max(Number(t.finals_games) || 0, Number(t.games_per_stage) || 4, shown.length));
     const mapSelect = i => `<label>Game ${i + 1}<select name="map_${i + 1}"><option value="">—</option>${MAPS.map(m => `<option${m === (rotation.length ? rotation[i] : shown[i]) ? " selected" : ""}>${h(m)}</option>`).join("")}</select></label>`;
-    return `<section class="card">
-    <h2>Match day</h2>
-    <form method="post" action="${base(guild, t)}/matchday-settings" class="stack">
-      <p class="muted small">Map rotation: fills in the map when you send room info${t.map_rotation ? "" : " (the preset until you save one)"}. Longer stages repeat it from game 1.</p>
-      <div class="grid-form pair">${Array.from({ length: games }, (_, i) => mapSelect(i)).join("")}</div>
-      <label>Remind each group before its first game (minutes, 0 = off)<input type="number" name="reminder_minutes" min="0" max="1440" value="${h(t.reminder_minutes ?? 30)}" required></label>
-      <button>Save</button>
-    </form>
-    <p class="muted small">The reminder pings the group's role in its announcements channel, using the first game's time on the schedule. Later games are pinged when you send their room info.</p>
-  </section>`;
+    return settingCard({
+        title: "Maps &amp; reminder", action: `${base(guild, t)}/matchday-settings`,
+        desc: `The map rotation fills in the map when you send room info${t.map_rotation ? "" : " (the preset until you save one)"}. Longer stages repeat it from game 1.`,
+        body: `<div class="grid-form pair">${Array.from({ length: games }, (_, i) => mapSelect(i)).join("")}</div>
+    <label class="short-field">Remind each group before its first game (minutes, 0 = off)<input type="number" name="reminder_minutes" min="0" max="1440" value="${h(t.reminder_minutes ?? 30)}" required></label>`,
+        note: "The reminder pings the group's role in its announcements channel, using the first game's time on the schedule.",
+    });
 }
 
-function visibilityCard(guild, t, roles) {
+function visibilityCards(guild, t, roles) {
     const url = `${base(guild, t)}/visibility`;
     const isPublic = Number(t.channels_public) === 1;
-    const state = !isPublic ? "<b>Private</b>: only the bot manager role sees the tournament's channels."
-        : t.test_mode ? "<b>Public for testers</b>: the test role and members below can read the public channels."
-            : "<b>Public</b>: everyone can read the public channels. captain-chat, tournament-logs and VIP tickets stay private.";
-    const testers = t.test_mode ? `<form method="post" action="${url}" class="stack">
-      <input type="hidden" name="testers" value="1">
-      <p class="muted small">Test mode: "public" only shows the channels to these testers, not the whole server. They can also watch every group's channels in every stage (read-only), even when their own team is out.</p>
+    const state = !isPublic ? ["Private", "Only the bot manager role sees the tournament's channels."]
+        : t.test_mode ? ["Public for testers", "The test role and members below can read the public channels."]
+            : ["Public", "Everyone can read the public channels. captain-chat, tournament-logs and VIP tickets stay private."];
+    const card = settingCard({
+        title: "Visibility", desc: "Who can see the tournament's channels. Opening registration makes them public.",
+        body: `<div class="setting-state"><span class="dot${isPublic ? " on" : ""}"></span><div><b>${state[0]}</b><p class="muted small">${state[1]}</p></div></div>`,
+        buttons: `<form method="post" action="${url}"><input type="hidden" name="public" value="${isPublic ? "0" : "1"}">
+      <button class="${isPublic ? "" : "primary"}"${isPublic ? ` data-confirm="Hide the tournament's channels from everyone but the bot managers?"` : ""}>${isPublic ? "Make private" : (t.test_mode ? "Make public for testers" : "Make public")}</button></form>`,
+    });
+    if (!t.test_mode) return card;
+    return card + settingCard({
+        title: "Testers", action: url,
+        desc: "Test mode: \"public\" only shows the channels to these testers, not the whole server. They can also watch every group's channels in every stage (read-only), even when their own team is out.",
+        body: `<input type="hidden" name="testers" value="1"><div class="grid-form pair">
       <label>Test role<select name="test_role_id"><option value="">No role</option>${roles.map(r => `<option value="${h(r.id)}"${r.id === t.test_viewer_role_id ? " selected" : ""}>@${h(r.name)}</option>`).join("")}</select></label>
-      <label>Test members (user IDs)<textarea name="test_user_ids" rows="2" maxlength="600" placeholder="361984317930471426, ...">${h(String(t.test_viewer_ids ?? "").split(",").filter(Boolean).join(", "))}</textarea></label>
-      <button>Save testers</button></form>` : "";
-    return `<section class="card">
-    <h2>Visibility</h2>
-    <p class="muted small">${state} Opening registration makes it public.</p>
-    <form method="post" action="${url}"><input type="hidden" name="public" value="${isPublic ? "0" : "1"}">
-      <button class="${isPublic ? "" : "primary"}"${isPublic ? ` data-confirm="Hide the tournament's channels from everyone but the bot managers?"` : ""}>${isPublic ? "Make private" : (t.test_mode ? "Make public for testers" : "Make public")}</button></form>
-    ${testers}
-  </section>`;
+      <label>Test members (user IDs)<textarea name="test_user_ids" rows="2" maxlength="600" placeholder="361984317930471426, ...">${h(String(t.test_viewer_ids ?? "").split(",").filter(Boolean).join(", "))}</textarea></label></div>`,
+        buttons: `<button class="primary">Save testers</button>`,
+    });
 }
 
 function captainRoleCard(guild, t, roles) {
     const current = roles.find(r => r.id === t.captain_role_id);
     const options = roles.map(r => `<option value="${h(r.id)}"${r.id === t.captain_role_id ? " selected" : ""}${r.problem && r.id !== t.captain_role_id ? " disabled" : ""}>@${h(r.name)}${r.problem ? " (bot can't assign)" : ""}</option>`).join("");
-    return `<section class="card">
-    <h2>Captain role</h2>
-    <p class="muted small">Given to each accepted team's captain and removed when the team leaves or the tournament ends. Only people the bot gave it to lose it.</p>
-    ${current?.problem ? `<p class="flash err">${h(current.problem)}</p>` : ""}
-    <form method="post" action="${base(guild, t)}/captain-role" class="stack">
-      <select name="role_id"><option value="">No captain role</option>${options}</select>
-      <button>Save</button>
-    </form>
-    <p class="muted small">Roles marked "bot can't assign" are above the bot's own role or need Manage Roles.</p>
-  </section>`;
+    return settingCard({
+        title: "Captain role", action: `${base(guild, t)}/captain-role`,
+        desc: "Given to each accepted team's captain and removed when the team leaves or the tournament ends. Only people the bot gave it to lose it.",
+        body: `${current?.problem ? `<p class="flash err">${h(current.problem)}</p>` : ""}<label class="short-field">Role<select name="role_id"><option value="">No captain role</option>${options}</select></label>`,
+        note: "Roles marked \"bot can't assign\" are above the bot's own role or need Manage Roles.",
+    });
 }
 
 function scheduleCard(guild, t) {
     const canOpen = ["draft", "closed"].includes(t.status);
     const canClose = ["draft", "registration", "closed"].includes(t.status);
-    return `<section class="card">
-    <h2>Registration schedule</h2>
-    <p class="muted small">Opens and closes registration automatically (${h(zoneLabel())}). The Open / Close buttons on the Overview still work any time and replace the timed action.</p>
-    <form method="post" action="${base(guild, t)}/schedule" class="stack">
+    return settingCard({
+        title: "Registration schedule", action: `${base(guild, t)}/schedule`,
+        desc: `Opens and closes registration automatically (${h(zoneLabel())}).`,
+        body: `<div class="grid-form pair">
       <label>Opens at<input type="datetime-local" name="opens_at" value="${h(toInput(t.registration_opens_at))}"${canOpen ? "" : " disabled"}></label>
-      <label>Closes at<input type="datetime-local" name="closes_at" value="${h(toInput(t.registration_closes_at))}"${canClose ? "" : " disabled"}></label>
-      <div class="actions"><button>Save schedule</button><button name="clear" value="1" class="danger">Clear</button></div>
-    </form>
-  </section>`;
+      <label>Closes at<input type="datetime-local" name="closes_at" value="${h(toInput(t.registration_closes_at))}"${canClose ? "" : " disabled"}></label></div>`,
+        note: "The Open / Close buttons on the Overview still work any time and replace the timed action.",
+        buttons: `<button name="clear" value="1" class="danger">Clear</button><button class="primary">Save schedule</button>`,
+    });
 }
 
 function templateSelect(name, templates, selected, empty) {
     return `<select name="${name}"><option value="">${h(empty)}</option>${templates.map(tp => `<option value="${tp.id}"${tp.id === selected ? " selected" : ""}>${h(tp.name)}</option>`).join("")}</select>`;
 }
 
+const SETTINGS_SECTIONS = {
+    general: { title: "General", icon: "gear-six", desc: "The tournament's format, roster rules and when registration runs." },
+    scoring: { title: "Scoring & prizes", icon: "trophy", desc: "How games are scored and what the winners get." },
+    matchday: { title: "Match day", icon: "calendar-blank", desc: "Maps, reminders and check-in on game days." },
+    discord: { title: "Discord", icon: "chat-circle-text", desc: "The tournament's channels, who sees them, and where the bot posts." },
+    sheets: { title: "Results sheets", icon: "list-checks", desc: "The images posted with standings and team line-ups." },
+};
+
 export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
+    const url = base(ctx.guild, t);
+    const cards = settingsCards(ctx.guild, t);
+    const category = t.discord_category_id && ctx.guild.channels.cache.get(t.discord_category_id);
+    const discordChannels = settingCard({
+        title: "Discord channels", action: `${url}/channels`,
+        desc: category
+            ? `The tournament's channels are in the <b>${h(category.name)}</b> category. Creating again only adds channels that are missing.`
+            : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs, plus a private VIP tickets category.",
+        buttons: `<button${category ? "" : ` class="primary"`}>Create channels</button>`,
+    });
+    const checkIn = settingCard({
+        title: "Automatic check-in", action: `${url}/checkin-settings`,
+        desc: "After you send the first check-in, every other group's check-in opens by itself before its first game on the schedule, so the schedule needs dates.",
+        body: `<label class="check"><input type="checkbox" name="enabled" value="1"${Number(t.auto_checkin ?? 1) ? " checked" : ""}> Open later check-ins automatically</label>
+      <div class="grid-form pair">
+        <label>Opens (hours before the first game)<input type="number" name="open_hours" min="1" max="168" value="${h(t.checkin_open_hours ?? 24)}" required></label>
+        <label>Lasts (hours)<input type="number" name="window_hours" min="1" max="168" value="${h(t.checkin_window_hours ?? 18)}" required></label>
+        <label>Replacements get (minutes)<input type="number" name="replace_minutes" min="5" max="1440" value="${h(t.checkin_replace_minutes ?? 60)}" required></label>
+      </div>`,
+        note: "Teams that miss check-in are replaced by the next team in line, who gets a short window.",
+    });
+    const announcements = settingCard({
+        title: "Announcements", action: `${url}/announcements`,
+        desc: "Whenever registration opens or closes, the bot announces it here with a link to the sign-up message. Day picks are posted here too.",
+        body: `<div class="grid-form pair">
+      <label>Channel${channelSelect("channel_id", channels, t.announce_channel_id, { required: false, empty: "Don't announce" })}</label>
+      <label>Ping<select name="role_id"><option value="">No ping</option><option value="${h(ctx.guild.id)}"${t.announce_role_id === ctx.guild.id ? " selected" : ""}>@everyone</option>${roles.map(r => `<option value="${h(r.id)}"${r.id === t.announce_role_id ? " selected" : ""}>@${h(r.name)}</option>`).join("")}</select></label></div>`,
+    });
+    const resultsChannel = settingCard({
+        title: "Results channel", action: `${url}/results-channel`, desc: "Public standings are posted here.",
+        body: `<label class="short-field">Channel${channelSelect("channel_id", channels, t.results_channel_id)}</label>`,
+    });
+    const sheetsLink = `<a href="${base(ctx.guild)}/sheets">Results sheets</a>`;
+    const sheets = settingCard({
+        title: "Results sheet", action: `${url}/sheet-template`,
+        desc: "The default sheet background for this tournament. Each stage can use its own (pick it on the stage page).",
+        body: `<label class="short-field">Template${templateSelect("template_id", templates.filter(tp => tp.kind !== "teamlist"), t.sheet_template_id, "No default")}</label>`,
+        note: `Manage templates under ${sheetsLink}.`,
+    }) + settingCard({
+        title: "Team list sheet", action: `${url}/teamlist-template`,
+        desc: "Logo and name tiles for every team in a stage, e.g. the grand finals line-up. Make or post it from the stage's page.",
+        body: `<label class="short-field">Template${templateSelect("template_id", templates.filter(tp => tp.kind === "teamlist"), t.teamlist_template_id, "None")}</label>`,
+        note: `Upload one as a <b>Team list</b> under ${sheetsLink}.`,
+    });
+
+    const S = SETTINGS_SECTIONS;
     const body = `<h1>Settings</h1>
-<div class="split">
-<div class="grow card-columns">${settingsCards(ctx.guild, t)}</div>
-<aside class="side card-columns">
-  <section class="card">
-    <h2>Discord channels</h2>
-    <p class="muted small">${t.discord_category_id && ctx.guild.channels.cache.has(t.discord_category_id)
-        ? `The tournament's channels are in the <b>${h(ctx.guild.channels.cache.get(t.discord_category_id).name)}</b> category. Creating again only adds channels that are missing.`
-        : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs, plus a private VIP tickets category. Who can see them is set under Visibility."}</p>
-    <form method="post" action="${base(ctx.guild, t)}/channels"><button>Create channels</button></form>
-  </section>
-  ${visibilityCard(ctx.guild, t, roles)}
-  ${matchdayCard(ctx.guild, t)}
-  <section class="card">
-    <h2>Automatic check-in</h2>
-    <p class="muted small">After you send the first check-in, every other group's check-in opens by itself before its first game on the schedule, so the schedule needs dates. Teams that miss it are replaced by the next team in line, who gets a short window.</p>
-    <form method="post" action="${base(ctx.guild, t)}/checkin-settings" class="stack">
-      <label class="check"><input type="checkbox" name="enabled" value="1"${Number(t.auto_checkin ?? 1) ? " checked" : ""}> Open later check-ins automatically</label>
-      <label>Opens (hours before the first game)<input type="number" name="open_hours" min="1" max="168" value="${h(t.checkin_open_hours ?? 24)}" required></label>
-      <label>Lasts (hours)<input type="number" name="window_hours" min="1" max="168" value="${h(t.checkin_window_hours ?? 18)}" required></label>
-      <label>Replacements get (minutes)<input type="number" name="replace_minutes" min="5" max="1440" value="${h(t.checkin_replace_minutes ?? 60)}" required></label>
-      <button>Save</button>
-    </form>
-  </section>
-  ${scheduleCard(ctx.guild, t)}
-  <section class="card">
-    <h2>Results channel</h2>
-    <p class="muted small">Public standings are posted here.</p>
-    <form method="post" action="${base(ctx.guild, t)}/results-channel" class="stack">${channelSelect("channel_id", channels, t.results_channel_id)}<button>Save</button></form>
-  </section>
-  ${captainRoleCard(ctx.guild, t, roles)}
-  <section class="card">
-    <h2>Announcements</h2>
-    <p class="muted small">Whenever registration opens or closes (on its schedule, from the Overview buttons or with /tournament), the bot announces it here with a link to the sign-up message.</p>
-    <form method="post" action="${base(ctx.guild, t)}/announcements" class="stack">
-      ${channelSelect("channel_id", channels, t.announce_channel_id, { required: false, empty: "Don't announce" })}
-      <select name="role_id"><option value="">No ping</option><option value="${h(ctx.guild.id)}"${t.announce_role_id === ctx.guild.id ? " selected" : ""}>@everyone</option>${roles.map(r => `<option value="${h(r.id)}"${r.id === t.announce_role_id ? " selected" : ""}>@${h(r.name)}</option>`).join("")}</select>
-      <button>Save</button>
-    </form>
-  </section>
-  <section class="card">
-    <h2>Results sheet</h2>
-    <p class="muted small">The default sheet background for this tournament. Each stage can use its own (pick it on the stage page). Manage templates under <a href="${base(ctx.guild)}/sheets">Results sheets</a>.</p>
-    <form method="post" action="${base(ctx.guild, t)}/sheet-template" class="stack">${templateSelect("template_id", templates.filter(tp => tp.kind !== "teamlist"), t.sheet_template_id, "No default")}<button>Save</button></form>
-  </section>
-  <section class="card">
-    <h2>Team list sheet</h2>
-    <p class="muted small">Logo and name tiles for every team in a stage, e.g. the grand finals line-up. Make or post it from the stage's page. Upload one as a <b>Team list</b> under <a href="${base(ctx.guild)}/sheets">Results sheets</a>.</p>
-    <form method="post" action="${base(ctx.guild, t)}/teamlist-template" class="stack">${templateSelect("template_id", templates.filter(tp => tp.kind === "teamlist"), t.teamlist_template_id, "None")}<button>Save</button></form>
-  </section>
-</aside></div>`;
-    return tournamentLayout({ ctx, t, active: "settings", title: "Settings", body });
+${sections([
+        { id: "general", ...S.general, html: cards.tournament + cards.teams + scheduleCard(ctx.guild, t) },
+        { id: "scoring", ...S.scoring, html: cards.scoring + cards.prizes },
+        { id: "matchday", ...S.matchday, html: matchdayCard(ctx.guild, t) + checkIn },
+        { id: "discord", ...S.discord, html: discordChannels + visibilityCards(ctx.guild, t, roles) + announcements + resultsChannel + captainRoleCard(ctx.guild, t, roles) },
+        { id: "sheets", ...S.sheets, html: sheets },
+    ])}`;
+    return tournamentLayout({ ctx, t, active: "settings", title: "Settings", body, width: "narrow" });
 }

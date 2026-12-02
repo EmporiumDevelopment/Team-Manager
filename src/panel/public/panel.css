@@ -442,3 +442,76 @@ tr.dq td { color: var(--faint); }
 .wrapup li p { margin: .25rem 0 .6rem; }
 .wrapup-discord { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 .wrapup-discord p { margin: 0; max-width: 70ch; }
+
+/* ---------- grouped settings pages ---------- */
+/* One column of sections; each section has an icon header, then its cards. */
+/* every page with the side menu sits in a centred column */
+.page { max-width: 1280px; margin: 0 auto; }
+.page-narrow { max-width: 960px; }
+
+/* jump bar: stays at the top while scrolling, highlights the section in view */
+.section-links {
+    position: sticky; top: 56px; z-index: 5; display: flex; flex-wrap: wrap; gap: .25rem;
+    margin: -.3rem -.4rem 1rem; padding: .55rem .4rem;
+    background: color-mix(in srgb, var(--canvas) 86%, transparent); backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+}
+.section-links a {
+    display: inline-flex; align-items: center; gap: .45rem; font-size: .82rem; color: var(--muted);
+    text-decoration: none; padding: .4rem .75rem; border-radius: 7px;
+    transition: color .15s, background .15s;
+}
+.section-links a .icon { width: 15px; height: 15px; opacity: .8; }
+.section-links a:hover { color: var(--text); background: var(--raised); }
+.section-links a.active { color: var(--text); background: var(--purple-bg); }
+.section-links a.active .icon { color: var(--accent); opacity: 1; }
+
+.page-section { scroll-margin-top: 7.5rem; padding-top: 1.6rem; }
+.page-section + .page-section { margin-top: 1.4rem; }
+.section-head { display: flex; align-items: center; gap: .9rem; margin-bottom: 1.1rem; }
+.section-icon {
+    display: grid; place-items: center; width: 40px; height: 40px; flex-shrink: 0;
+    border-radius: 10px; background: var(--purple-bg); color: var(--accent);
+    border: 1px solid rgba(185, 138, 255, .18);
+}
+.section-icon .icon { width: 20px; height: 20px; }
+.section-head h3 {
+    margin: 0; font: 400 1.65rem/1.1 var(--serif); letter-spacing: -0.01em;
+    text-transform: none; color: var(--text);
+}
+.section-head p { margin: .2rem 0 0; font-size: .85rem; color: var(--faint); }
+
+/* a settings card: header / fields / footer bar */
+.card.setting { padding: 0; overflow: hidden; margin-bottom: .8rem; transition: border-color .2s; }
+.card.setting:hover, .card.setting:focus-within { border-color: var(--line-strong); }
+.card.setting > form { margin: 0; }
+.setting-head { padding: 1.25rem 1.5rem 0; }
+.setting-head h2 { margin: 0; font-size: 1rem; }
+.setting-head p { margin: .35rem 0 0; font-size: .84rem; line-height: 1.5; color: var(--muted); max-width: 68ch; }
+.setting-body { padding: 1.2rem 1.5rem 1.35rem; display: flex; flex-direction: column; gap: 1rem; }
+.setting-body > .grid-form { margin: 0; }
+.setting-head + .setting-foot { margin-top: 1.2rem; }
+.setting-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+    padding: .8rem 1.5rem; background: rgba(255, 255, 255, .018); border-top: 1px solid var(--line);
+}
+.setting-foot p { margin: 0; flex: 1; min-width: 220px; font-size: .78rem; line-height: 1.5; color: var(--faint); }
+.setting-foot p:empty { min-width: 0; }
+.setting-foot .actions { margin-left: auto; }
+.setting-foot a { color: var(--muted); }
+.field-title { display: block; font-size: .78rem; font-weight: 500; color: var(--muted); margin-bottom: .35rem; }
+.card.setting .short-field { max-width: 340px; }
+
+/* state line (e.g. channel visibility) */
+.setting-state { display: flex; gap: .8rem; align-items: flex-start; padding: .85rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
+.setting-state p { margin: .15rem 0 0; }
+.setting-state .dot { width: 9px; height: 9px; border-radius: 50%; margin-top: .4rem; flex-shrink: 0; background: var(--faint); }
+.setting-state .dot.on { background: var(--green); box-shadow: 0 0 0 4px var(--green-bg); }
+.card.setting:empty { display: none; }
+.setting-head h2 { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.setting-head h2 .badge { font-size: .68rem; }
+.check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .55rem 1rem; }
+.page > h1:first-child, .page > .row-between:first-child { margin-top: 0; }
+.page-section .template-grid { margin: 0; }
+.staff-row { padding: .95rem 1.5rem; margin-bottom: .6rem; }
+.staff-row summary { align-items: center; }

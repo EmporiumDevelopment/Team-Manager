@@ -109,3 +109,22 @@ if (table) {
     table.addEventListener("input", update);
     update();
 }
+
+// Grouped pages: highlight the jump link of the section being read.
+const sectionLinks = document.querySelector("[data-section-links]");
+if (sectionLinks && "IntersectionObserver" in window) {
+    const links = new Map([...sectionLinks.querySelectorAll("a")].map(a => [a.hash.slice(1), a]));
+    const visible = new Set();
+    const mark = () => {
+        const first = [...links.keys()].find(id => visible.has(id));
+        for (const [id, a] of links) a.classList.toggle("active", id === first);
+    };
+    const observer = new window.IntersectionObserver(entries => {
+        for (const entry of entries) entry.isIntersecting ? visible.add(entry.target.id) : visible.delete(entry.target.id);
+        mark();
+    }, { rootMargin: "-130px 0px -55% 0px" });
+    for (const id of links.keys()) {
+        const section = document.getElementById(id);
+        if (section) observer.observe(section);
+    }
+}
