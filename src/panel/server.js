@@ -59,7 +59,8 @@ export function startPanel(client) {
     const message = (res, status, title, text) => res.status(status).send(views.messagePage(title, text));
     app.get("/login", (req, res) => res.send(views.loginPage({ removed: req.query.removed === "1" })));
     app.get("/auth/discord", auth.loginStart);
-    app.get("/auth/callback", (req, res, next) => auth.callback(req, res, message).catch(next));
+    app.get("/auth/callback", (req, res, next) => auth.callback(req, res, message, views.loginLoadingPage).catch(next));
+    app.post("/auth/finish", (req, res, next) => auth.finish(req, res).catch(next));
     app.post("/logout", (req, res, next) => auth.logout(req, res).catch(next));
 
     app.use(auth.requireLogin);

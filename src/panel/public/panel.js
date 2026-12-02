@@ -66,6 +66,103 @@ if (/[?&](ok|err)=/.test(window.location.search)) {
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
 }
 
+// ---------- "being created" screen for slow actions (form data-loading="Title") ----------
+// Steps cycle under the title while the server works; the channel steps only show when
+// the form's "channels" box is ticked. It stays up until the next page has loaded.
+
+const TROPHY = `<svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true" focusable="false"><path d="M232,60H212V48a12,12,0,0,0-12-12H56A12,12,0,0,0,44,48V60H24A20,20,0,0,0,4,80V96a44.05,44.05,0,0,0,44,44h.77A84.18,84.18,0,0,0,116,195.15V212H96a12,12,0,0,0,0,24h64a12,12,0,0,0,0-24H140V195.11c30.94-4.51,56.53-26.2,67-55.11h1a44.05,44.05,0,0,0,44-44V80A20,20,0,0,0,232,60ZM28,96V84H44v28c0,1.21,0,2.41.09,3.61A20,20,0,0,1,28,96Zm160,15.1c0,33.33-26.71,60.65-59.54,60.9A60,60,0,0,1,68,112V60H188ZM228,96a20,20,0,0,1-16.12,19.62c.08-1.5.12-3,.12-4.52V84h16Z"/></svg>`;
+
+// A full-screen "working on it" card. steps cycle under the title; "Almost there" waits at the end.
+function showLoading({ title, steps = [], note = "This takes a few seconds. Keep this tab open." }) {
+    steps = [...steps, "Almost there"];
+    const screen = document.createElement("div");
+    screen.className = "loading-screen";
+    screen.setAttribute("role", "status");
+    screen.setAttribute("aria-live", "polite");
+    screen.innerHTML = `<div class="loading-card">
+  <div class="loading-mark"><span class="loading-ring"></span><span class="loading-ring two"></span><span class="loading-tile">${TROPHY}</span></div>
+  <h2 class="loading-title"></h2>
+  <p class="loading-step"></p>
+  <div class="loading-bar"><span></span></div>
+  <p class="loading-note"></p>
+</div>`;
+    screen.querySelector(".loading-title").textContent = title;
+    screen.querySelector(".loading-note").textContent = note;
+    const step = screen.querySelector(".loading-step");
+    let index = 0;
+    step.textContent = steps[0];
+    const timer = window.setInterval(() => {
+        if (index >= steps.length - 1) return;
+        index += 1;
+        step.classList.remove("in");
+        window.setTimeout(() => { step.textContent = steps[index]; step.classList.add("in"); }, 180);
+    }, 1400);
+    document.body.append(screen);
+    window.requestAnimationFrame(() => { screen.classList.add("in"); step.classList.add("in"); });
+    const stop = () => window.clearInterval(timer);
+    return {
+        screen,
+        hide() {
+            stop();
+            screen.classList.remove("in");
+            window.setTimeout(() => screen.remove(), 250);
+        },
+        // Turn the card into a message (e.g. the login failed) with a way back.
+        fail(heading, text, link = { href: "/login", label: "Try again" }) {
+            stop();
+            screen.querySelector(".loading-mark").classList.add("stopped");
+            screen.querySelector(".loading-bar").remove();
+            screen.querySelector(".loading-title").textContent = heading;
+            step.textContent = text;
+            const note = screen.querySelector(".loading-note");
+            note.textContent = "";
+            const a = document.createElement("a");
+            a.className = "button primary";
+            a.href = link.href;
+            a.textContent = link.label;
+            note.append(a);
+        },
+    };
+}
+
+// Forms with data-loading="Title" use it while they're sent (see the submit handler).
+function formLoading(form) {
+    const split = value => (value ?? "").split("|").filter(Boolean);
+    const steps = split(form.dataset.loadingSteps);
+    if (form.querySelector("input[name=channels]")?.checked) steps.push(...split(form.dataset.loadingChannelSteps));
+    return showLoading({ title: form.dataset.loading, steps });
+}
+
+// A screen restored from the back/forward cache shouldn't stay covered.
+window.addEventListener("pageshow", event => {
+    if (event.persisted) document.querySelectorAll(".loading-screen").forEach(el => el.remove());
+});
+
+// Login button: cover the page while Discord opens.
+document.addEventListener("click", event => {
+    const link = event.target.closest?.("a[data-loading-link]");
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
+    showLoading({ title: link.dataset.loadingLink, steps: ["Opening Discord"], note: "Approve the login in Discord to continue." });
+});
+
+// After Discord sends you back: finish the login in the background with a loading screen.
+if (document.body.matches("[data-auth-finish]")) {
+    const params = new URLSearchParams(window.location.search);
+    window.history.replaceState(null, "", window.location.pathname); // the one-time code leaves the address bar
+    const loading = showLoading({ title: "Logging you in", steps: ["Checking your Discord account", "Finding your servers", "Checking your panel access"] });
+    fetch("/auth/finish", {
+        method: "POST",
+        body: new URLSearchParams({ code: params.get("code") ?? "", state: params.get("state") ?? "" }),
+        headers: { Accept: "application/json" },
+    })
+        .then(response => response.json())
+        .then(data => {
+            if (data.redirect) window.location.replace(data.redirect);
+            else loading.fail(data.title ?? "Login failed", data.text ?? "Something went wrong. Please try again.");
+        })
+        .catch(() => loading.fail("Login failed", "Couldn't reach the panel. Check your connection and try again."));
+}
+
 // ---------- saving without leaving the page ----------
 // Panel forms are sent in the background. A settings card that saved is refreshed on
 // its own (other cards keep what you typed); anything else refreshes the page content
@@ -114,6 +211,8 @@ document.addEventListener("submit", async event => {
     const buttons = [...form.querySelectorAll("button")];
     buttons.forEach(b => { b.disabled = true; });
     event.submitter?.classList.add("busy");
+    const loading = form.dataset.loading ? formLoading(form) : null;
+    let leaving = false;
     try {
         const response = await fetch(target, {
             method: "POST", body: new URLSearchParams(data),
@@ -122,6 +221,7 @@ document.addEventListener("submit", async event => {
         const json = (response.headers.get("content-type") ?? "").includes("application/json") ? await response.json() : null;
         if (!json) {
             // Not a panel action (it answered with a page): go where it went.
+            leaving = true;
             window.location.href = response.url;
             return;
         }
@@ -132,6 +232,7 @@ document.addEventListener("submit", async event => {
         if (json.redirect) {
             const next = new URL(json.redirect, window.location.href);
             if (next.pathname !== window.location.pathname || next.search !== window.location.search) {
+                leaving = true;
                 window.location.href = `${next.pathname}${next.search}${next.search ? "&" : "?"}ok=${encodeURIComponent(json.ok)}`;
                 return;
             }
@@ -141,6 +242,7 @@ document.addEventListener("submit", async event => {
     } catch {
         toast("Couldn't reach the panel. Check your connection and try again.", "err");
     } finally {
+        if (!leaving) loading?.hide();
         if (form.isConnected) {
             buttons.forEach(b => { b.disabled = false; });
             event.submitter?.classList.remove("busy");

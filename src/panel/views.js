@@ -48,7 +48,7 @@ const count = n => (n ? `<span class="count">${h(n)}</span>` : "");
 // width: "narrow" for form pages, "wide" for tables; either way the page is centred.
 // With a side menu the page is a sidebar (brand, menu, you) beside a slim top bar with
 // the breadcrumb and the page itself; without one (login, server list) just a top bar.
-function layout({ title, user, guild, crumbs = [], flash = {}, body, nav, width = "wide" }) {
+function layout({ title, user, guild, crumbs = [], flash = {}, body, nav, width = "wide", bodyAttrs = "" }) {
     const avatar = user?.avatar ? `https://cdn.discordapp.com/avatars/${h(user.id)}/${h(user.avatar)}.png?size=64` : null;
     const trail = [`<a href="/">Panel</a>`, ...crumbs.map(([label, href]) => (href ? `<a href="${h(href)}">${h(label)}</a>` : `<span>${h(label)}</span>`))].join(`<span class="sep">/</span>`);
     const flashes = `${flash.ok ? `<div class="flash ok">${h(flash.ok)}</div>` : ""}${flash.err ? `<div class="flash err">${h(flash.err)}</div>` : ""}`;
@@ -63,7 +63,7 @@ function layout({ title, user, guild, crumbs = [], flash = {}, body, nav, width 
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="${ASSETS.css}">
 <script src="${ASSETS.js}" defer></script>
-</head><body>`;
+</head><body${bodyAttrs}>`;
     if (!nav) {
         return `${head}
 <header class="top top-plain">${brand}${me}</header>
@@ -134,11 +134,11 @@ function tournamentLayout({ ctx, t, active, title, crumb, body, width }) {
 // A settings card: a header (title and what it does), the fields, and a footer with a
 // hint on the left and the buttons on the right. With `action` the whole card is one
 // form; without, `buttons` brings its own forms.
-function settingCard({ title, desc = "", body = "", note = "", buttons = `<button class="primary">Save</button>`, action = null, id = null }) {
+function settingCard({ title, desc = "", body = "", note = "", buttons = `<button class="primary">Save</button>`, action = null, id = null, formAttrs = "" }) {
     const inner = `<header class="setting-head"><h2>${title}</h2>${desc ? `<p>${desc}</p>` : ""}</header>
   ${body ? `<div class="setting-body">${body}</div>` : ""}
   <footer class="setting-foot"><p>${note}</p><div class="actions">${buttons}</div></footer>`;
-    return `<section class="card setting"${id ? ` id="${id}"` : ""}>${action ? `<form method="post" action="${action}">${inner}</form>` : inner}</section>`;
+    return `<section class="card setting"${id ? ` id="${id}"` : ""}>${action ? `<form method="post" action="${action}"${formAttrs}>${inner}</form>` : inner}</section>`;
 }
 
 // A page in sections: each has an icon header (title and a line on what it holds),
@@ -264,9 +264,14 @@ export function loginPage({ removed }) {
   <h1>Team Manager panel</h1>
   <p>Log in with Discord. Only members with the server's bot manager role can get in.</p>
   ${removed ? `<p class="flash err">Your bot manager role was removed, so you were logged out.</p>` : ""}
-  <a class="button primary big" href="/auth/discord">Log in with Discord</a>
+  <a class="button primary big" href="/auth/discord" data-loading-link="Logging you in">Log in with Discord</a>
 </section>`,
     });
+}
+
+// Shown right after Discord sends you back; panel.js finishes the login behind it.
+export function loginLoadingPage() {
+    return layout({ title: "Logging in", bodyAttrs: " data-auth-finish", body: `<noscript><section class="card narrow center"><h1>Logging in</h1><p>The panel needs JavaScript to finish logging you in.</p></section></noscript>` });
 }
 
 export function messagePage(title, text, { user } = {}) {
@@ -300,6 +305,8 @@ export function guildHomePage({ user, guild, flash, tournaments }) {
     const history = tournaments.filter(finished);
     const create = settingCard({
         title: "New tournament", action: `/g/${h(guild.id)}/tournaments`,
+        // panel.js shows a "being created" screen while this runs (channels take a few seconds).
+        formAttrs: ` data-loading="Creating your tournament" data-loading-steps="Saving the settings|Writing the rules and information" data-loading-channel-steps="Creating the Discord category|Creating the channels|Setting channel permissions"`,
         desc: "Rules and information start from a preset you can edit. More settings are in the tournament's Settings.",
         body: `<label>Name<input name="name" required maxlength="100"></label>
     <div class="grid-form pair">

@@ -641,3 +641,49 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .toast-err { border-color: rgba(242, 165, 161, .3); }
 .toast-err .toast-dot { background: var(--red); box-shadow: 0 0 0 4px var(--red-bg); }
 button.busy { opacity: .65; cursor: progress; }
+
+/* ---------- "being created" screen ---------- */
+.loading-screen {
+    position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 1.5rem;
+    background: rgba(8, 8, 10, .72); backdrop-filter: blur(8px);
+    opacity: 0; transition: opacity .25s;
+}
+.loading-screen.in { opacity: 1; }
+.loading-card {
+    width: min(420px, 100%); text-align: center; padding: 2.4rem 2rem 1.8rem;
+    background: var(--surface); border: 1px solid var(--line-strong); border-radius: 18px;
+    box-shadow: 0 30px 80px -30px rgba(0, 0, 0, .9), 0 0 0 1px rgba(185, 138, 255, .06);
+    transform: translateY(10px) scale(.98); transition: transform .35s var(--ease);
+}
+.loading-screen.in .loading-card { transform: none; }
+.loading-mark { position: relative; width: 84px; height: 84px; margin: 0 auto 1.5rem; display: grid; place-items: center; }
+.loading-tile {
+    position: relative; z-index: 1; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 15px;
+    background: linear-gradient(145deg, #c49bff, #7d4fe0); color: #140d22;
+    box-shadow: 0 10px 30px -8px rgba(155, 108, 240, .7), inset 0 1px 0 rgba(255, 255, 255, .25);
+    animation: loading-bob 2.4s ease-in-out infinite;
+}
+.loading-tile .icon { width: 26px; height: 26px; }
+.loading-ring {
+    position: absolute; inset: 0; border-radius: 50%; border: 2px solid transparent;
+    border-top-color: var(--accent); border-right-color: rgba(185, 138, 255, .35);
+    animation: loading-spin 1.2s linear infinite;
+}
+.loading-ring.two { inset: -9px; border-top-color: rgba(31, 160, 140, .7); border-right-color: transparent; animation-duration: 2s; animation-direction: reverse; }
+.loading-title { font-size: 1.2rem; font-weight: 650; letter-spacing: -0.02em; margin: 0 0 .4rem; }
+.loading-step { color: var(--muted); font-size: .9rem; min-height: 1.5em; margin: 0 0 1.3rem; opacity: 0; transform: translateY(4px); transition: opacity .18s, transform .18s; }
+.loading-step.in { opacity: 1; transform: none; }
+.loading-bar { height: 4px; border-radius: 999px; background: var(--raised); overflow: hidden; position: relative; }
+.loading-bar span {
+    position: absolute; top: 0; bottom: 0; width: 40%; border-radius: 999px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    animation: loading-slide 1.3s var(--ease) infinite;
+}
+.loading-note { color: var(--faint); font-size: .76rem; margin: 1rem 0 0; }
+@keyframes loading-spin { to { transform: rotate(360deg); } }
+@keyframes loading-bob { 50% { transform: translateY(-3px); } }
+@keyframes loading-slide { from { left: -40%; } to { left: 100%; } }
+/* the card turned into a message (e.g. login failed): rings stop, tile goes quiet */
+.loading-mark.stopped .loading-ring { display: none; }
+.loading-mark.stopped .loading-tile { animation: none; filter: grayscale(.6); opacity: .8; }
+.loading-note .button { margin-top: .3rem; }

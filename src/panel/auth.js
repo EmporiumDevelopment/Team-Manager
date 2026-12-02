@@ -75,23 +75,38 @@ export function createAuth({ client, panelUrl, clientId, clientSecret }) {
         return { user: await userResponse.json() };
     }
 
-    async function callback(req, res, renderMessage) {
-        const cookies = parseCookies(req.headers.cookie);
+    // Discord sends the browser back here. Answer at once with a "Logging you in" page
+    // (renderLoading); its script posts the code to /auth/finish, which does the slow part.
+    async function callback(req, res, renderMessage, renderLoading) {
         const { code, state, error } = req.query;
-        res.append("Set-Cookie", cookie(STATE_COOKIE, "", { maxAge: 0, secure }));
-        if (error) return renderMessage(res, 400, "Login cancelled", "You cancelled the Discord login.");
-        if (!code || !state || state !== cookies[STATE_COOKIE]) {
+        if (error) {
+            res.append("Set-Cookie", cookie(STATE_COOKIE, "", { maxAge: 0, secure }));
+            return renderMessage(res, 400, "Login cancelled", "You cancelled the Discord login.");
+        }
+        // Checked here too (cheap) so a stale or forged link never gets the loading page.
+        if (!code || !state || state !== parseCookies(req.headers.cookie)[STATE_COOKIE]) {
             return renderMessage(res, 400, "Login expired", "That login link expired. Please try again.");
         }
+        res.setHeader("Cache-Control", "no-store");
+        res.send(renderLoading());
+    }
+
+    // Returns JSON: { redirect } once logged in, else { title, text } to show.
+    async function finish(req, res) {
+        const cookies = parseCookies(req.headers.cookie);
+        const { code, state } = req.body ?? {};
+        res.append("Set-Cookie", cookie(STATE_COOKIE, "", { maxAge: 0, secure }));
+        const fail = (status, title, text) => res.status(status).json({ title, text });
+        if (!code || !state || state !== cookies[STATE_COOKIE]) return fail(400, "Login expired", "That login link expired. Please try again.");
 
         const result = await exchange(String(code));
         // Not 502: Cloudflare replaces 502 pages with its own and hides this message.
-        if (result.error) return renderMessage(res, 400, "Login failed", result.error);
+        if (result.error) return fail(400, "Login failed", result.error);
         const { user } = result;
 
         const guilds = await panelGuildsFor(client, user.id);
         if (!guilds.length) {
-            return renderMessage(res, 403, "No access", "Your Discord account doesn't have panel access in any server. Ask the server's panel master to add you as staff (or an admin to give you the bot manager role).");
+            return fail(403, "No access", "Your Discord account doesn't have panel access in any server. Ask the server's panel master to add you as staff (or an admin to give you the bot manager role).");
         }
 
         const token = crypto.randomBytes(32).toString("hex");
@@ -102,7 +117,7 @@ export function createAuth({ client, panelUrl, clientId, clientSecret }) {
         `, [hash, user.id, (user.global_name || user.username).slice(0, 100), user.avatar]);
         guildCache.set(hash, { guilds, checkedAt: Date.now(), version: accessVersion() });
         res.append("Set-Cookie", cookie(SESSION_COOKIE, token, { maxAge: SESSION_TTL_HOURS * 3600, secure }));
-        res.redirect("/");
+        res.json({ redirect: "/" });
     }
 
     async function logout(req, res) {
@@ -152,7 +167,7 @@ export function createAuth({ client, panelUrl, clientId, clientSecret }) {
         res.status(403).send("Cross-site request blocked.");
     }
 
-    return { loginStart, callback, logout, requireLogin, sameOrigin };
+    return { loginStart, callback, finish, logout, requireLogin, sameOrigin };
 }
 
 // Ends every panel session of a user (e.g. when their manager role is removed).
