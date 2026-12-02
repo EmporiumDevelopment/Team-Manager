@@ -431,15 +431,6 @@ ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
 .filters { margin-top: 0; margin-bottom: 1rem; }
 .filters input { max-width: 320px; }
 
-/* captain result submissions */
-.submission { display: flex; gap: 1rem; align-items: flex-start; padding: .9rem 0; border-top: 1px solid var(--line); }
-.submission:first-of-type { border-top: none; padding-top: .2rem; }
-.submission p { margin: 0 0 .35rem; }
-.submission .shot img { width: 168px; max-height: 110px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
-.submission .actions { margin-top: .5rem; }
-.submission .inline-form { margin-top: 0; }
-.flash.small { padding: .45rem .7rem; font-size: .8rem; margin: .3rem 0; }
-@media (max-width: 760px) { .submission { flex-direction: column; } }
 
 /* penalties */
 .penalty { color: var(--red); font: 600 .75rem/1 var(--mono); margin-left: .3rem; cursor: help; }

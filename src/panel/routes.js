@@ -51,7 +51,6 @@ import { allowed, hideForbidden, isMasterLevel } from "./permissionRules.js";
 import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams, setBotCheckInPercent } from "../services/tournament/testMode.js";
 import { recordActivity, listActivity, activityPeople } from "../services/panelActivity.js";
 import { addPenalty, removePenalty, penaltyLabel } from "../services/tournament/penalties.js";
-import { getSubmissionImage, listSubmissions, pendingSubmissionCount, reviewSubmission } from "../services/tournament/submissions.js";
 import { setPrizes } from "../services/tournament/prizes.js";
 import { guildStats, tournamentStats } from "../services/tournament/stats.js";
 import { setMatchdaySettings } from "../services/tournament/matchday.js";
@@ -422,10 +421,10 @@ export function guildRouter(client) {
         try {
             req.t = await requireTournament(req.params.tournamentId, req.guild.id);
             // Counts for the side menu badges (and the overview).
-            const [counts, requests, submissions] = await Promise.all([teamCounts(req.t.id), listRosterRequests(req.t.id), pendingSubmissionCount(req.t.id)]);
+            const [counts, requests] = await Promise.all([teamCounts(req.t.id), listRosterRequests(req.t.id)]);
             req.counts = counts;
             req.requests = requests;
-            req.ctx = { ...req.ctx, nav: { pending: counts.pending, requests: requests.length, submissions } };
+            req.ctx = { ...req.ctx, nav: { pending: counts.pending, requests: requests.length } };
             next();
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
@@ -1010,8 +1009,7 @@ export function guildRouter(client) {
         try {
             const stage = await getStageStandings(req.t, req.params.stageId);
             const revert = revertPlan(req.t, await getStructure(req.t.id), stage.id);
-            const waiting = await listSubmissions(req.t, { stageId: stage.id });
-            res.send(views.stagePage({ ctx: req.ctx, t: req.t, stage, templates: await listTemplates(req.guild.id), revert, waiting }));
+            res.send(views.stagePage({ ctx: req.ctx, t: req.t, stage, templates: await listTemplates(req.guild.id), revert }));
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
             next(error);
@@ -1304,32 +1302,10 @@ export function guildRouter(client) {
         return { ok: "Penalty removed." };
     }));
 
-    // ---------- results sent in by captains ----------
-
-    tournament.get("/submissions/:id/shot", async (req, res) => {
-        const shot = await getSubmissionImage(req.t, req.params.id);
-        if (!shot) return res.status(404).send(views.messagePage("Not found", "That screenshot doesn't exist.", { user: req.user }));
-        res.setHeader("Content-Type", shot.image_mime);
-        res.setHeader("Cache-Control", "private, max-age=3600");
-        res.send(shot.image);
-    });
-
-    tournament.post("/submissions/:id/review", action(async req => {
-        const approve = req.body.action === "approve";
-        const s = await reviewSubmission(req.t, req.params.id, approve, req.user.id, req.body.reason);
-        log(req, `${approve ? "✅" : "❌"} Result from **${s.team?.name ?? "a team"}** for game ${s.game_number} (#${s.placement}, ${s.kills} kills) ${approve ? "approved" : "denied"}${s.reason ? `: ${s.reason}` : ""}`);
-        return { ok: approve ? `Approved: ${s.team?.name} game ${s.game_number} is in the results.` : "Denied. The captain has been told." };
-    }));
-
     tournament.get("/groups/:groupId", async (req, res, next) => {
         try {
             const detail = await getGroupDetail(req.t, req.params.groupId);
-            const [waiting, recent] = await Promise.all([
-                listSubmissions(req.t, { groupId: detail.group.id }),
-                listSubmissions(req.t, { groupId: detail.group.id, status: null }),
-            ]);
-            const names = await memberNames(req.guild, recent.flatMap(s => [s.submitted_by, s.reviewed_by]));
-            res.send(views.groupPage({ ctx: req.ctx, t: req.t, detail, waiting, recent: recent.filter(s => s.status !== "pending").slice(0, 20), names }));
+            res.send(views.groupPage({ ctx: req.ctx, t: req.t, detail }));
         } catch (error) {
             if (error instanceof TournamentError) return res.status(404).send(views.messagePage("Not found", error.message, { user: req.user }));
             next(error);

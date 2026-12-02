@@ -5,7 +5,6 @@ import { getStructure, groupChannelIds, setGroupSpace, setStageCategory } from "
 import { getManagerRoleId } from "../services/botManager.js";
 import { groupColour, groupLabel, groupShortName, groupSlug } from "../services/tournament/groupNames.js";
 import { sendTournamentLog } from "./log.js";
-import { ensureSubmitPrompts } from "./resultSubmit.js";
 
 // Each group of a running stage gets its own Discord space, created by the bot:
 //   a role "Red · <tournament>" given to the captains in that group, and channels
@@ -147,9 +146,6 @@ export async function buildStageSpaces(client, tournamentId, guildId, stageId) {
     }
 
     const synced = await syncStageRoles(client, t.id, t.guild_id, stage.id);
-    // Captains send their results with the button in their group's results channel.
-    const withChannels = (await getStructure(t.id)).find(s => s.id === stage.id);
-    if (withChannels) await ensureSubmitPrompts(client, t, withChannels);
     if (created) {
         await sendTournamentLog(client, t.guild_id, `🗂️ Created ${stage.group_count} group space${stage.group_count === 1 ? "" : "s"} for **${t.name}** · ${stage.name} (roles and channels under <#${category.id}>).`);
     }

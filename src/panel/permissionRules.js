@@ -25,7 +25,7 @@ const RULES = [
     [/^\/t\/\d+\/(settings|channels|visibility|checkin-settings|schedule|captain-role|results-channel|sheet-template|teamlist-template|stages\/\d+\/sheet-template)$/, "tournaments"],
     [/^\/t\/\d+\/(draw|stages\/\d+\/(advance|revert|games|spaces|draw))$/, "stages"],
     [/^\/t\/\d+\/picks(\/\d+\/(close|open|remind|repost))?$/, "stages"],
-    [/^\/t\/\d+\/(groups\/\d+\/penalties|penalties\/\d+\/delete|submissions\/\d+\/review)$/, "results"],
+    [/^\/t\/\d+\/(groups\/\d+\/penalties|penalties\/\d+\/delete)$/, "results"],
     [/^\/t\/\d+\/(prizes|matchday-settings|finish\/(announce|archive|reinstate))$/, "tournaments"],
     [/^\/t\/\d+\/finish\/delete-channels$/, "delete"],
     [/^\/t\/\d+\/(stages\/\d+\/(visibility|teamlist\/post)|groups\/\d+\/sheets\/post)$/, "publish"],

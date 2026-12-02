@@ -108,7 +108,7 @@ function tournamentNav(guild, t, active, nav = {}) {
 ${navGroup("Tournament", navLink(url, "squares-four", "Overview", active === "overview")
         + navLink(`${url}/teams`, "users-three", "Registrations", active === "teams", count(nav.pending))
         + navLink(`${url}/requests`, "pencil-simple-line", "Roster changes", active === "requests", count(nav.requests))
-        + navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups", count(nav.submissions)))}
+        + navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups"))}
 ${navGroup("Planning", navLink(`${url}/calendar`, "calendar-blank", "Schedule", active === "calendar")
         + navLink(`${url}/vip`, "star", "VIP slots", active === "vip")
         + navLink(`${url}/messages`, "chat-circle-text", "Discord messages", active === "messages"))}
@@ -1301,7 +1301,7 @@ function revertCard(ctx, t, stage, revert) {
 </section>`;
 }
 
-export function stagePage({ ctx, t, stage, templates = [], revert = null, waiting = [] }) {
+export function stagePage({ ctx, t, stage, templates = [], revert = null }) {
     const url = base(ctx.guild, t);
     const visibility = `<form method="post" action="${url}/stages/${stage.id}/visibility" class="inline-form">
   <select name="visibility">${Object.entries(VISIBILITY_LABELS).map(([v, label]) => `<option value="${v}"${v === stage.results_visibility ? " selected" : ""}>${h(label)}</option>`).join("")}</select>
@@ -1312,14 +1312,11 @@ export function stagePage({ ctx, t, stage, templates = [], revert = null, waitin
         ? `<form method="post" action="${url}/stages/${stage.id}/advance" data-confirm="Finish ${h(stage.name)}? Results here lock and the qualifiers go through: straight into the next stage's groups, or to its day picks when it runs over several days.">
   <button class="primary">Finish stage &amp; advance</button></form>`
         : "";
-    const groups = stage.groups.map(g => {
-        const sent = waiting.filter(s => s.group_id === g.id).length;
-        return `<section class="card">
-  <div class="row-between"><h2>${groupDot(stage, g)}${h(groupLabel(stage, g))} <span class="muted small">${g.resultCount}/${g.teamIds.length * stage.games} results</span>${sent ? ` ${badge(`${sent} sent in`, "pending")}` : ""}</h2>
-  <a class="button" href="${url}/groups/${g.id}">${stage.status === "active" ? (sent ? "Review & enter results" : "Enter results") : "View"}</a></div>
+    const groups = stage.groups.map(g => `<section class="card">
+  <div class="row-between"><h2>${groupDot(stage, g)}${h(groupLabel(stage, g))} <span class="muted small">${g.resultCount}/${g.teamIds.length * stage.games} results</span></h2>
+  <a class="button" href="${url}/groups/${g.id}">${stage.status === "active" ? "Enter results" : "View"}</a></div>
   ${standingsTable(g.standings, stage.games)}
-</section>`;
-    }).join("");
+</section>`).join("");
     const body = `<div class="row-between"><h1>${h(stage.name)} ${badge(stage.status, stage.status)}</h1><div class="actions">${stage.status === "active" ? `<a class="button" href="${url}/stages/${stage.id}/room">Room info</a><a class="button" href="${url}/stages/${stage.id}/checkin">Check-in${stage.checkin_status === "open" ? " (open)" : ""}</a>` : ""}${gamesForm}${visibility}${advance}</div></div>
 <p class="muted small">Visibility: <b>${h(VISIBILITY_LABELS[stage.results_visibility])}</b>. Public standings are posted to the results channel${t.results_channel_id ? "" : ` (none set yet: pick one in <a href="${url}/settings">Settings</a>)`} and update when you save results. Top ${h(stage.advance_per_group || "—")} per group${stage.wildcards ? ` + ${h(stage.wildcards)} wildcards` : ""} advance.</p>
 ${groups}
@@ -1328,42 +1325,6 @@ ${teamListCard(ctx, t, stage)}
 ${sheetsCard(ctx, t, stage, templates)}
 ${revertCard(ctx, t, stage, revert)}`;
     return tournamentLayout({ ctx, t, active: "groups", title: stage.name, crumb: [["Groups & results", `${url}/draw`], [stage.name]], body });
-}
-
-// Results captains sent in from Discord, waiting for staff (newest first).
-function submissionsCard(ctx, t, detail, waiting, recent, names) {
-    const url = base(ctx.guild, t);
-    const live = detail.stage.status === "active";
-    const entered = (teamId, game) => detail.results.find(r => r.team_id === teamId && r.game_number === game);
-    const pending = waiting.map(s => {
-        const current = entered(s.team_id, s.game_number);
-        const clash = detail.results.find(r => r.game_number === s.game_number && r.placement === s.placement && r.team_id !== s.team_id);
-        const clashTeam = clash ? detail.teams.find(team => team?.id === clash.team_id)?.name : null;
-        return `<div class="submission">
-  <a href="${url}/submissions/${s.id}/shot" target="_blank" rel="noopener" class="shot"><img src="${url}/submissions/${s.id}/shot" alt="Screenshot from ${h(s.team_name)}" loading="lazy"></a>
-  <div class="grow">
-    <p><b>${h(s.team_name)}</b> <span class="muted">[${h(s.team_tag)}]</span> · Game ${h(s.game_number)} · <b>#${h(s.placement)}</b> · ${h(s.kills)} kill${s.kills === 1 ? "" : "s"}</p>
-    <p class="muted small">Sent by ${h(names.get(s.submitted_by) ?? s.submitted_by)} ${h(formatTime(s.created_at))}${current ? ` · already entered: #${h(current.placement)}, ${h(current.kills)} kills (approving replaces it)` : ""}</p>
-    ${clashTeam ? `<p class="flash err small">${h(clashTeam)} is already #${h(s.placement)} in game ${h(s.game_number)}. Fix the grid below first, or deny this one.</p>` : ""}
-    ${live ? `<div class="actions">
-      <form method="post" action="${url}/submissions/${s.id}/review"><input type="hidden" name="action" value="approve"><button class="primary">Approve</button></form>
-      <form method="post" action="${url}/submissions/${s.id}/review" class="inline-form"><input type="hidden" name="action" value="deny"><input name="reason" maxlength="300" placeholder="Why (sent to the captain)"><button class="danger">Deny</button></form>
-    </div>` : ""}
-  </div>
-</div>`;
-    }).join("");
-    const STATES = { approved: ["Approved", "ok"], denied: ["Denied", "bad"], superseded: ["Replaced", "draft"] };
-    const history = recent.length ? `<details><summary class="muted small">Checked earlier (${recent.length})</summary>
-  <div class="scroll"><table class="compact"><thead><tr><th>Team</th><th>Game</th><th>Result</th><th></th><th>By</th><th>Screenshot</th></tr></thead><tbody>${recent.map(s => `<tr>
-    <td>${h(s.team_name)}</td><td>${h(s.game_number)}</td><td>#${h(s.placement)} · ${h(s.kills)}k</td>
-    <td>${badge(...(STATES[s.status] ?? [s.status, "draft"]))}${s.reason ? ` <span class="muted small">${h(s.reason)}</span>` : ""}</td>
-    <td class="muted">${h(s.reviewed_by ? names.get(s.reviewed_by) ?? s.reviewed_by : "—")}</td>
-    <td><a href="${url}/submissions/${s.id}/shot" target="_blank" rel="noopener">Open</a></td></tr>`).join("")}</tbody></table></div></details>` : "";
-    return `<section class="card">
-  <h2>Sent in by captains ${waiting.length ? badge(`${waiting.length} waiting`, "pending") : ""}</h2>
-  ${pending || `<p class="muted small">Captains send their placement, kills and a screenshot with the <b>Submit result</b> button in their group's results channel. They show up here to approve.</p>`}
-  ${history}
-</section>`;
 }
 
 function penaltiesCard(ctx, t, detail) {
@@ -1393,7 +1354,7 @@ function penaltiesCard(ctx, t, detail) {
 </section>`;
 }
 
-export function groupPage({ ctx, t, detail, waiting = [], recent = [], names = new Map() }) {
+export function groupPage({ ctx, t, detail }) {
     const url = base(ctx.guild, t);
     const { stage, group, results, standings, teams } = detail;
     const live = stage.status === "active";
@@ -1412,7 +1373,6 @@ export function groupPage({ ctx, t, detail, waiting = [], recent = [], names = n
     const points = h(JSON.stringify(scoringFor(t)));
     const label = groupLabel(stage, group);
     const body = `<h1>${h(stage.name)} · ${h(label)}</h1>
-${live || waiting.length || recent.length ? submissionsCard(ctx, t, detail, waiting, recent, names) : ""}
 ${live ? `<section class="card">
   <h2>Results</h2>
   <p class="muted small">Enter each team's placement (1-${teams.length}) and kills per game. Leave a placement blank if the game hasn't been played. Totals update as you type; standings update when you save.</p>

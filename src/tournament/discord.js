@@ -360,16 +360,6 @@ export function attachTournamentDiscord(client) {
     });
     for (const event of ["prizes", "vip"]) tournamentEvents.on(event, refreshInfo);
 
-    // A captain's submitted result was checked: tell them.
-    tournamentEvents.on("submissionReviewed", ({ tournament, submission: s, approved }) => {
-        if (!s.team) return;
-        const what = `game ${s.game_number} (#${s.placement}, ${s.kills} kill${s.kills === 1 ? "" : "s"})`;
-        const text = approved
-            ? `✅ Your result for ${what} in **${tournament.name}** was approved and added to the standings.`
-            : `❌ Your result for ${what} in **${tournament.name}** wasn't accepted.${s.reason ? `\n> ${s.reason}` : ""}\nSend it again with the right details, or ask staff in your group's chat.`;
-        dmCaptain(client, tournament, s.team, text).catch(() => {});
-    });
-
     attachReminders();
 
     tournamentEvents.on("schedule", ({ tournament }) => {
