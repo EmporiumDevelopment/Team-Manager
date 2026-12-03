@@ -7,6 +7,8 @@ import { getStageStandings } from "../services/tournament/results.js";
 import { compareRows } from "../services/tournament/scoring.js";
 import { medal, ordinal, prizeExtras, prizePlaces } from "../services/tournament/prizes.js";
 import { getSchedule } from "../services/tournament/schedule.js";
+import { ticketsWithChannels } from "../services/tournament/vip.js";
+import { cleanupSupportTickets } from "./supportTickets.js";
 import { deleteAllSpaces } from "./groupSpaces.js";
 import { LAYOUT, applyTournamentVisibility, createTournamentChannels } from "./tournamentChannels.js";
 import { dmCaptain, postTournamentMessage, republishAll } from "./discord.js";
@@ -139,8 +141,10 @@ export async function deleteTournamentChannels(client, t, { note = true } = {}) 
     if (!guild) throw new TournamentError("The bot isn't in this server.");
     const logChannelId = await getTournamentLogChannel(t.guild_id);
     let removed = await removeExtraCategories(client, t);
+    await cleanupSupportTickets(client, t);
+    const unsaved = new Set((await ticketsWithChannels(t, { support: true })).map(x => x.channel_id)); // kept: nothing said is lost
     if (t.discord_category_id) {
-        for (const channel of [...guild.channels.cache.values()].filter(c => c.parentId === t.discord_category_id && c.id !== logChannelId)) {
+        for (const channel of [...guild.channels.cache.values()].filter(c => c.parentId === t.discord_category_id && c.id !== logChannelId && !unsaved.has(c.id))) {
             await channel.delete(`Tournament "${t.name}" channels removed`).then(() => removed++).catch(() => {});
         }
         const category = guild.channels.cache.get(t.discord_category_id);

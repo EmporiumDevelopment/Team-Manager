@@ -42,7 +42,8 @@ import { imageSize, renderSheet, renderTeamList } from "../tournament/sheetRende
 import { buildSheet, buildTeamList, postSheets, postTeamList } from "../tournament/sheetPost.js";
 import { MAPS, postRoomInfo } from "../tournament/roomInfo.js";
 import * as Schedule from "../services/tournament/schedule.js";
-import { getTicketFile, getTicketTranscript, getVipStages, listTickets, setVipOptions, setVipStages } from "../services/tournament/vip.js";
+import { cleanupSupportTickets } from "../tournament/supportTickets.js";
+import { getTicket, getTicketFile, getTicketTranscript, getVipStages, listTickets, setVipOptions, setVipStages } from "../services/tournament/vip.js";
 import { finishTicket, postVipMessage } from "../tournament/vipTickets.js";
 import { createTournamentChannels, describeChannels, ensureVipCategory } from "../tournament/tournamentChannels.js";
 import { ALL_PERMISSIONS, can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff } from "../services/panelAccess.js";
@@ -551,6 +552,19 @@ export function guildRouter(client) {
         res.send(file.data);
     });
 
+    // Support tickets: captains' private conversations with the staff.
+    tournament.get("/support", async (req, res) => {
+        const tickets = await listTickets(req.t, { support: true });
+        res.send(views.supportPage({ ctx: req.ctx, t: req.t, tickets, names: await memberNames(req.guild, tickets.map(x => x.user_id)) }));
+    });
+    tournament.post("/support/:id/close", (req, res, next) => { req.backPath = "/support"; next(); }, action(async req => {
+        const ticket = await getTicket(req.params.id);
+        if (!ticket || ticket.tournament_id !== req.t.id || ticket.stage_order !== 0) throw new TournamentError("Ticket not found.");
+        await finishTicket(client, req.t, ticket.id, { delayMs: 0 });
+        log(req, `💬 Support ticket #${ticket.id} for **${req.t.name}** closed`);
+        return { ok: "Ticket closed." };
+    }));
+
     tournament.post("/vip/tickets/:id/close", vipBack, action(async req => {
         await finishTicket(client, req.t, req.params.id, { delayMs: 0 });
         log(req, `⭐ VIP ticket #${Number(req.params.id) || 0} for **${req.t.name}** closed`);
@@ -720,6 +734,7 @@ export function guildRouter(client) {
         // Discord first, while the rows that point at channels / roles / messages still exist.
         // Group channels and the VIP tickets (no point saving transcripts that go with it).
         await removeExtraCategories(client, req.t, { save: false });
+        await cleanupSupportTickets(client, req.t, { save: false });
         await clearCaptainRoles(client, req.t.id, req.guild.id);
         await deleteTournamentMessages(client, req.t);
         // Ticked in the delete dialog: the tournament's own category and its channels go too.

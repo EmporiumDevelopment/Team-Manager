@@ -11,10 +11,12 @@ import { isBotCaptain } from "../services/tournament/testMode.js";
 import { getSchedule, scheduleText } from "../services/tournament/schedule.js";
 import { cleanupVipTickets, refreshVipMessage } from "./vipTickets.js";
 import { applyTournamentVisibility, messageCaptain, syncCaptainChat } from "./tournamentChannels.js";
+import { supportButton } from "./supportTickets.js";
 import { prizeText } from "../services/tournament/prizes.js";
 import { getVipStages } from "../services/tournament/vip.js";
 import { penaltyLabel } from "../services/tournament/penalties.js";
 import { attachReminders } from "./reminders.js";
+import { attachStaffReminders } from "./staffReminders.js";
 import { reportFailure, requireChannel } from "./log.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
@@ -37,11 +39,13 @@ export function signupMessage(t, counts) {
     const help = open
         ? "Press **Register team** to register a team.\nPress **My team** to manage a team you've already registered."
         : "Registration is closed.\nPress **My team** to view your team.";
-    const embed = new EmbedBuilder().setColor(COLOUR).setTitle(t.test_mode ? `🧪 TEST · ${t.name}` : t.name).setDescription(`${stats}\n\n${help}`);
+    const contact = "Press **Contact staff** to talk to the staff privately about your team.";
+    const embed = new EmbedBuilder().setColor(COLOUR).setTitle(t.test_mode ? `🧪 TEST · ${t.name}` : t.name).setDescription(`${stats}\n\n${help}\n${contact}`);
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:register:${t.id}`).setLabel("Register team").setEmoji("📝")
             .setStyle(ButtonStyle.Success).setDisabled(!open),
         new ButtonBuilder().setCustomId(`${SIGNUP_PREFIX}:myteam:${t.id}`).setLabel("My team").setEmoji("👥").setStyle(ButtonStyle.Secondary),
+        supportButton(t),
     );
     return { embeds: [embed], components: [row] };
 }
@@ -361,6 +365,7 @@ export function attachTournamentDiscord(client) {
     for (const event of ["prizes", "vip"]) tournamentEvents.on(event, refreshInfo);
 
     attachReminders();
+    attachStaffReminders();
 
     tournamentEvents.on("schedule", ({ tournament }) => {
         debounce(`schedule:${tournament.id}`, tournament, "update the schedule message", async () => {

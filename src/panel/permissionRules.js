@@ -19,6 +19,7 @@ const RULES = [
     [/^\/t\/\d+\/teams\/\d+\/delete$/, "delete"],
     [/^\/t\/\d+\/calendar\/slots\/\d+\/(claim|release)$/, "any"], // taking someone else off a slot is checked in the route
     [/^\/t\/\d+\/calendar(\/|$)/, "schedule"],
+    [/^\/t\/\d+\/support\/\d+\/close$/, "any"], // like the Close button in the ticket
     [/^\/t\/\d+\/(messages\/[a-z]+|signup|announcements)$/, "messages"],
     [/^\/t\/\d+\/delete$/, "delete"],
     [/^\/t\/\d+\/status$/, body => (body?.action === "cancel" ? "delete" : "tournaments")],

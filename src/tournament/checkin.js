@@ -6,6 +6,7 @@ import { q, TournamentError } from "../services/tournament/db.js";
 import { tournamentEvents } from "../services/tournament/events.js";
 import { addScheduledJob } from "./scheduler.js";
 import { reportFailure, requireChannel, sendTournamentLog } from "./log.js";
+import { supportButton } from "./supportTickets.js";
 import { syncActiveStageRoles } from "./groupSpaces.js";
 
 // Discord side of check-in: one message per group in its announcements channel with
@@ -52,7 +53,7 @@ function checkInMessage(t, state, group) {
         .setLabel(open ? "Check in" : "Check-in closed")
         .setStyle(ButtonStyle.Success)
         .setDisabled(!open);
-    return { embeds: [embed], components: [new ActionRowBuilder().addComponents(button)] };
+    return { embeds: [embed], components: [new ActionRowBuilder().addComponents(button, supportButton(t))] };
 }
 
 // Posts a fresh check-in message in each group whose check-in is open (or only the

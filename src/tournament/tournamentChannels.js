@@ -1,6 +1,8 @@
 import { ChannelType, PermissionFlagsBits as P } from "discord.js";
 import { getTournament, getTournamentLogChannel, setChannels, setTournamentLogChannel } from "../services/tournament/tournaments.js";
 import { getManagerRoleId } from "../services/botManager.js";
+import { getMasterId, isDeveloper, listStaff } from "../services/panelAccess.js";
+import { q, TournamentError } from "../services/tournament/db.js";
 import { spaceProblem } from "./groupSpaces.js";
 import { addNotice, getDmThread, setDmThread } from "../services/tournament/notices.js";
 
@@ -10,7 +12,7 @@ import { addNotice, getDmThread, setDmThread } from "../services/tournament/noti
 // by the chosen test role / members:
 //   announcements, information, schedule, results, rules, registration and vip, which
 //   everyone reads and only the bot and staff write in; captain-chat for the captain
-//   role; tournament-logs for staff, unless the server already has a logs channel; and
+//   role; staff-chat for everyone on the panel's Staff page (schedule reminders go there); tournament-logs for staff, unless the server already has a logs channel; and
 //   a private "VIP tickets" category the VIP ticket channels open in.
 // Each channel is saved as the tournament's channel for that job, so the panel's
 // "post" buttons start there. Channels the tournament already has are left alone.
@@ -24,6 +26,7 @@ export const LAYOUT = [
     { key: "rules_channel_id", name: "rules", access: "read", topic: "Tournament rules." },
     { key: "signup_channel_id", name: "registration", access: "read", topic: "Register your team here." },
     { key: "captain_chat_channel_id", name: "captain-chat", access: "captains", topic: "Chat for team captains." },
+    { key: "staff_chat_channel_id", name: "staff-chat", access: "team", topic: "Chat for tournament staff, and reminders for the schedule." },
     { key: "log", name: "tournament-logs", access: "staff", topic: "What staff and the bot did." },
     { key: "vip_channel_id", name: "vip", access: "read", topic: "Buy a VIP slot." },
 ];
@@ -44,7 +47,7 @@ function visibility(t) {
 
 const READ_ONLY = { allow: [P.ViewChannel, P.ReadMessageHistory], deny: [P.SendMessages, P.CreatePublicThreads, P.CreatePrivateThreads] };
 
-function overwrites(guild, access, { managerRoleId, captainRoleId, hidden = false, viewers = [] }) {
+function overwrites(guild, access, { managerRoleId, captainRoleId, staff = [], hidden = false, viewers = [] }) {
     const list = [{ id: guild.members.me.id, allow: BOT }];
     if (access === "read" && !hidden) {
         list.push({ id: guild.id, ...READ_ONLY });
@@ -57,6 +60,8 @@ function overwrites(guild, access, { managerRoleId, captainRoleId, hidden = fals
     if (access === "captains" && captainRoleId && guild.roles.cache.has(captainRoleId)) {
         list.push({ id: captainRoleId, allow: STAFF });
     }
+    // Panel staff don't need the bot manager role, so they're let in one by one.
+    if (access === "team") for (const id of staff) list.push({ id, type: 1, allow: STAFF });
     if (managerRoleId && guild.roles.cache.has(managerRoleId)) list.push({ id: managerRoleId, allow: STAFF });
     return list;
 }
@@ -73,7 +78,7 @@ export async function createTournamentChannels(client, t, { vip = true } = {}) {
     const managerRoleId = await getManagerRoleId(t.guild_id);
     const logChannelId = await getTournamentLogChannel(t.guild_id);
     const reason = `Tournament "${t.name}"`;
-    const opts = { managerRoleId, captainRoleId: t.captain_role_id, ...visibility(t) };
+    const opts = { managerRoleId, captainRoleId: t.captain_role_id, staff: await staffMembers(guild, t), ...visibility(t) };
 
     let category = exists(guild, t.discord_category_id) ? guild.channels.cache.get(t.discord_category_id) : null;
     if (!category) {
@@ -100,6 +105,35 @@ export async function createTournamentChannels(client, t, { vip = true } = {}) {
     if (Object.keys(saved).length) await setChannels(t.id, saved);
     if (vip && await ensureVipCategory(client, t)) created++;
     return { created, problem: null, categoryId: category.id };
+}
+
+// The panel's staff who are in the server: the master, the Staff page, and the bot's
+// developer when they're on this tournament's schedule.
+export async function staffMembers(guild, t) {
+    const claimed = await q(null, "SELECT DISTINCT user_id FROM tournament_schedule_slots WHERE tournament_id = ? AND user_id IS NOT NULL", [t.id]);
+    const ids = [await getMasterId(guild.id), ...(await listStaff(guild.id)).map(s => s.user_id), ...claimed.map(c => c.user_id).filter(isDeveloper)];
+    const unique = [...new Set(ids.filter(Boolean))];
+    return unique.length ? [...(await guild.members.fetch({ user: unique })).keys()] : [];
+}
+
+// The tournament's staff-chat with the current staff let in, created if it's missing.
+// null when the tournament has no category of its own.
+export async function ensureStaffChat(client, t) {
+    const guild = client.guilds.cache.get(t.guild_id);
+    if (!guild || !exists(guild, t.discord_category_id)) return null;
+    const problem = spaceProblem(guild);
+    if (problem) throw new TournamentError(problem);
+    const { name, topic, access } = LAYOUT.find(c => c.key === "staff_chat_channel_id");
+    const permissionOverwrites = overwrites(guild, access, { managerRoleId: await getManagerRoleId(guild.id), staff: await staffMembers(guild, t) });
+    const reason = `Tournament "${t.name}" staff`;
+    if (exists(guild, t.staff_chat_channel_id)) {
+        const channel = guild.channels.cache.get(t.staff_chat_channel_id);
+        await channel.permissionOverwrites.set(permissionOverwrites, reason);
+        return channel;
+    }
+    const channel = await guild.channels.create({ name, topic, type: ChannelType.GuildText, parent: t.discord_category_id, permissionOverwrites, reason });
+    await setChannels(t.id, { staff_chat_channel_id: channel.id });
+    return channel;
 }
 
 // VIP tickets get their own private category (staff and the buyer see each ticket).

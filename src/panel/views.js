@@ -108,7 +108,8 @@ function tournamentNav(guild, t, active, nav = {}) {
 ${navGroup("Tournament", navLink(url, "squares-four", "Overview", active === "overview")
         + navLink(`${url}/teams`, "users-three", "Registrations", active === "teams", count(nav.pending))
         + navLink(`${url}/requests`, "pencil-simple-line", "Roster changes", active === "requests", count(nav.requests))
-        + navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups"))}
+        + navLink(`${url}/draw`, "tree-structure", "Groups &amp; results", active === "groups")
+        + navLink(`${url}/support`, "chat-circle-text", "Support tickets", active === "support"))}
 ${navGroup("Planning", navLink(`${url}/calendar`, "calendar-blank", "Schedule", active === "calendar")
         + navLink(`${url}/vip`, "star", "VIP slots", active === "vip")
         + navLink(`${url}/messages`, "chat-circle-text", "Discord messages", active === "messages"))}
@@ -1728,7 +1729,7 @@ function visibilityCards(guild, t, roles) {
     const isPublic = Number(t.channels_public) === 1;
     const state = !isPublic ? ["Private", "Only the bot manager role sees the tournament's channels."]
         : t.test_mode ? ["Public for testers", "The test role and members below can read the public channels."]
-            : ["Public", "Everyone can read the public channels. captain-chat, tournament-logs and VIP tickets stay private."];
+            : ["Public", "Everyone can read the public channels. captain-chat, staff-chat, tournament-logs and tickets stay private."];
     const card = settingCard({
         title: "Visibility", desc: "Who can see the tournament's channels. Opening registration makes them public.",
         body: `<div class="setting-state"><span class="dot${isPublic ? " on" : ""}"></span><div><b>${state[0]}</b><p class="muted small">${state[1]}</p></div></div>`,
@@ -1791,7 +1792,7 @@ export function settingsPage({ ctx, t, channels, roles, templates = [] }) {
         title: "Discord channels", action: `${url}/channels`,
         desc: category
             ? `The tournament's channels are in the <b>${h(category.name)}</b> category. Creating again only adds channels that are missing.`
-            : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, vip and (if the server has none yet) tournament-logs, plus a private VIP tickets category.",
+            : "Creates a category named after the tournament with announcements, information, schedule, results, rules, registration, captain-chat, staff-chat, vip and (if the server has none yet) tournament-logs, plus a private VIP tickets category.",
         buttons: `<button${category ? "" : ` class="primary"`}>Create channels</button>`,
     });
     const checkIn = settingCard({
@@ -1958,7 +1959,27 @@ ${sections([
     return layout({ title: "Statistics", user, guild, flash, crumbs: [[guild.name, base(guild)], ["Statistics"]], nav: guildNav(guild, "stats"), body });
 }
 
-// ---------- VIP ticket transcript ----------
+// ---------- tournament: support tickets ----------
+
+export function supportPage({ ctx, t, tickets, names }) {
+    const url = base(ctx.guild, t);
+    const rows = tickets.map(x => `<tr>
+  <td>${h(names.get(x.user_id) ?? "member who left")}</td><td>${h(x.team_name ?? "—")}</td>
+  <td class="muted small">${h(formatTime(x.created_at))}</td>
+  <td>${x.status === "open" ? badge("Open", "pending") : badge("Closed", "denied")}</td>
+  <td>${x.archived_at ? `<a class="button small" href="${url}/vip/tickets/${x.id}">Transcript</a>`
+        : x.channel_id ? `<a class="button small" href="https://discord.com/channels/${h(ctx.guild.id)}/${h(x.channel_id)}" target="_blank" rel="noopener">Open in Discord</a>` : ""}</td>
+  <td>${x.status === "open" ? `<form method="post" action="${url}/support/${x.id}/close" data-confirm="Close this ticket? Its channel is deleted and the messages are kept here."><button class="small">Close</button></form>` : ""}</td>
+</tr>`).join("");
+    const body = `<h1>Support tickets</h1>
+<p class="muted">Captains press <b>Contact staff</b> on the sign-up or check-in message to talk to the staff in a private channel. When a ticket is closed its messages are kept here.</p>
+<section class="card">${tickets.length
+        ? `<div class="scroll"><table class="compact"><thead><tr><th>Captain</th><th>Team</th><th>Opened</th><th>Status</th><th>Messages</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+        : `<p class="muted small">No tickets yet.</p>`}</section>`;
+    return tournamentLayout({ ctx, t, active: "support", title: "Support tickets", body, width: "narrow" });
+}
+
+// ---------- ticket transcripts (VIP and support) ----------
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const fileSize = bytes => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
@@ -1978,6 +1999,9 @@ function discordText(text, names, roles) {
 export function vipTicketPage({ ctx, t, transcript, names, roles = new Map(), stageName }) {
     const url = `${base(ctx.guild, t)}/vip`;
     const { ticket, messages } = transcript;
+    const support = ticket.stage_order === 0;
+    const kind = support ? "Support ticket" : "VIP ticket";
+    const back = support ? `${base(ctx.guild, t)}/support` : url;
     const STATUS = { open: "Open", paid: "Paid", closed: "Closed" };
     const file = f => {
         const href = `${url}/files/${h(f.id)}`;
@@ -1991,15 +2015,15 @@ export function vipTicketPage({ ctx, t, transcript, names, roles = new Map(), st
   ${m.files.length ? `<div class="msg-files">${m.files.map(file).join("")}</div>` : ""}
 </div>`).join("");
     const receipts = messages.reduce((n, m) => n + m.files.length, 0);
-    const body = `<div class="page-head"><div><h1>VIP ticket #${ticket.id} ${badge(STATUS[ticket.status], ticket.status === "paid" ? "accepted" : ticket.status === "open" ? "pending" : "denied")}</h1>
-  <p class="muted">${h(ticket.team_name ?? "Team removed")}${ticket.team_tag ? ` [${h(ticket.team_tag)}]` : ""} · ${h(stageName)} · bought by ${h(names.get(ticket.user_id) ?? ticket.user_id)}</p></div>
-  <a class="button" href="${url}#tickets">${icon("arrow-left")} All tickets</a></div>
+    const body = `<div class="page-head"><div><h1>${kind} #${ticket.id} ${badge(STATUS[ticket.status], ticket.status === "paid" ? "accepted" : ticket.status === "open" ? "pending" : "denied")}</h1>
+  <p class="muted">${h(ticket.team_name ?? "Team removed")}${ticket.team_tag ? ` [${h(ticket.team_tag)}]` : ""} · ${support ? "opened by" : `${h(stageName)} · bought by`} ${h(names.get(ticket.user_id) ?? ticket.user_id)}</p></div>
+  <a class="button" href="${back}#tickets">${icon("arrow-left")} All tickets</a></div>
 ${kpis([
         kpi({ label: "Opened", value: `<span class="kpi-date">${h(formatTime(ticket.created_at))}</span>`, icon: "clock-counter-clockwise" }),
         kpi({ label: "Closed", value: ticket.closed_at ? `<span class="kpi-date">${h(formatTime(ticket.closed_at))}</span>` : "—", icon: "check-circle", tone: "teal" }),
         kpi({ label: "Messages", value: fmtNum(messages.length), icon: "chat-circle-text", tone: "blue", sub: `${receipts} file${receipts === 1 ? "" : "s"}` }),
     ])}
 <section class="card transcript">${list || `<p class="muted">The ticket channel had no messages.</p>`}</section>`;
-    return tournamentLayout({ ctx, t, active: "vip", title: `VIP ticket #${ticket.id}`, width: "narrow", body,
-        crumb: [["VIP slots", url], [`Ticket #${ticket.id}`]] });
+    return tournamentLayout({ ctx, t, active: support ? "support" : "vip", title: `${kind} #${ticket.id}`, width: "narrow", body,
+        crumb: [[support ? "Support tickets" : "VIP slots", back], [`Ticket #${ticket.id}`]] });
 }

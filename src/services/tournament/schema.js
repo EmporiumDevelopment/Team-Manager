@@ -555,6 +555,10 @@ const COLUMNS = [
     // Put on the waitlist by a day-picks draw (no room on its days, or no picks), so a
     // redraw puts it back in the running.
     ["tournament_teams", "draw_bumped", "TINYINT NOT NULL DEFAULT 0"],
+    // Staff reminders: the start time each was last sent for, so a moved match day gets new ones.
+    ["tournaments", "staff_chat_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournament_schedule_days", "gaps_warned_for", "BIGINT DEFAULT NULL"],
+    ["tournament_schedule_days", "staff_reminded_for", "BIGINT DEFAULT NULL"],
 ];
 
 async function ensureColumn(db, table, column, definition) {

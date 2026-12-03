@@ -140,7 +140,7 @@ export async function finishTicket(client, t, ticketId, { delayMs = 5000 } = {})
     const ticket = await closeTicket(t, ticketId);
     if (ticket.channel_id) {
         setTimeout(() => {
-            removeTicketChannel(client, ticket, "VIP ticket closed")
+            removeTicketChannel(client, ticket, "Ticket closed")
                 .catch(error => console.error(`[vip] Couldn't remove ticket ${ticket.id}'s channel:`, error.message));
         }, delayMs).unref?.();
     }
@@ -196,7 +196,7 @@ async function readTranscript(channel) {
 
 // Saves the ticket's channel to the panel, then deletes it. If saving fails the channel
 // is kept (receipts are never lost) and the error is thrown.
-async function removeTicketChannel(client, ticket, reason, { save = true } = {}) {
+export async function removeTicketChannel(client, ticket, reason, { save = true } = {}) {
     const channel = ticket.channel_id ? await client.channels.fetch(ticket.channel_id).catch(() => null) : null;
     if (channel && save && !ticket.archived_at) await saveTicketTranscript(ticket, await readTranscript(channel));
     if (channel) await channel.delete(reason);
@@ -214,7 +214,7 @@ export async function cleanupVipTickets(client, t, { save = true } = {}) {
             .then(() => removed++)
             .catch(error => console.error(`[vip] Kept ticket ${ticket.id}'s channel, saving it failed:`, error.message));
     }
-    await q(null, "UPDATE tournament_vip_tickets SET status = 'closed', closed_at = ? WHERE tournament_id = ? AND status = 'open'", [Date.now(), t.id]);
+    await q(null, "UPDATE tournament_vip_tickets SET status = 'closed', closed_at = ? WHERE tournament_id = ? AND status = 'open' AND stage_order > 0", [Date.now(), t.id]);
     const guild = client.guilds.cache.get(t.guild_id);
     const category = guild && t.vip_category_id ? await guild.channels.fetch(t.vip_category_id).catch(() => null) : null;
     if (category && ![...guild.channels.cache.values()].some(c => c.parentId === category.id)) {

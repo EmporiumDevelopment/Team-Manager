@@ -20,6 +20,7 @@ import { startTournamentScheduler } from './tournament/scheduler.js';
 import { attachCheckIn, isCheckInInteraction, handleCheckInInteraction } from './tournament/checkin.js';
 import { isCaptainTransferInteraction, handleCaptainTransferInteraction } from './tournament/captainTransfer.js';
 import { isVipInteraction, handleVipInteraction } from './tournament/vipTickets.js';
+import { isSupportInteraction, handleSupportInteraction } from './tournament/supportTickets.js';
 import { attachPicks, isPickInteraction, handlePickInteraction } from './tournament/picks.js';
 import { isGroupListInteraction, handleGroupListInteraction } from './tournament/groupSpaces.js';
 import { startPanel } from './panel/server.js';
@@ -191,6 +192,16 @@ client.on(Events.InteractionCreate, async interaction => {
         await safeReply(interaction, "Results are entered by the staff now, so you don't need to send them in.");
         if (interaction.message?.author?.id === client.user.id) await interaction.message.delete().catch(() => {});
         return;
+    }
+
+    // Contact staff: its button, form and the ticket's Close button
+    if ((interaction.isButton() || interaction.isModalSubmit()) && isSupportInteraction(interaction.customId)) {
+        try {
+            return await handleSupportInteraction(interaction);
+        } catch (error) {
+            console.error("Error handling a support ticket:", error);
+            return safeReply(interaction, "Something went wrong contacting the staff. The error has been logged.");
+        }
     }
 
     // VIP slot sales: Buy VIP slot, and Mark paid / Close in the ticket channel

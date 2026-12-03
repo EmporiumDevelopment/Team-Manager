@@ -94,8 +94,11 @@ export async function setVipMessage(t, channelId, messageId) {
 
 // ---------- tickets ----------
 
+// Support tickets (see tournament/supportTickets.js) share the VIP tickets' table and
+// transcripts. They belong to no stage: stage_order 0.
+
 export async function openTicketFor(t, userId) {
-    const [row] = await q(null, "SELECT * FROM tournament_vip_tickets WHERE tournament_id = ? AND user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1", [t.id, userId]);
+    const [row] = await q(null, "SELECT * FROM tournament_vip_tickets WHERE tournament_id = ? AND user_id = ? AND status = 'open' AND stage_order > 0 ORDER BY id DESC LIMIT 1", [t.id, userId]);
     return row ?? null;
 }
 
@@ -106,7 +109,7 @@ export async function openTicket(tournament, userId, team) {
         const stage = (await getVipStages(t, conn)).find(s => s.onSale);
         if (!stage || stage.places <= 0) throw new TournamentError("No VIP slots are on sale right now.");
         if (stage.left <= 0) throw new TournamentError(`VIP slots for ${stage.name} are sold out.`);
-        const [existing] = await q(conn, "SELECT id FROM tournament_vip_tickets WHERE tournament_id = ? AND user_id = ? AND status = 'open'", [t.id, userId]);
+        const [existing] = await q(conn, "SELECT id FROM tournament_vip_tickets WHERE tournament_id = ? AND user_id = ? AND status = 'open' AND stage_order > 0", [t.id, userId]);
         if (existing) throw new TournamentError("You already have an open VIP ticket.");
         if (!team || !ACTIVE_TEAM.includes(team.status)) throw new TournamentError("Register your team first: a VIP slot belongs to a registered team.");
         if (stage.order === 1 && team.vip) throw new TournamentError(`**${team.name}** is already VIP.`);
@@ -120,6 +123,31 @@ export async function openTicket(tournament, userId, team) {
     return { ticket: await getTicket(outcome.ticketId), stage: outcome.stage };
 }
 
+// Opens a support ticket for userId's team, whatever happened to it: a denied or removed
+// team may have the most to ask. Returns { ticket, team }.
+export async function openSupportTicket(tournament, userId) {
+    const { ticketId, team } = await withTransaction(async conn => {
+        const t = await lockTournament(conn, tournament.id);
+        const [existing] = await q(conn, "SELECT channel_id FROM tournament_vip_tickets WHERE tournament_id = ? AND user_id = ? AND status = 'open' AND stage_order = 0", [t.id, userId]);
+        if (existing) throw new TournamentError(`You already have an open ticket${existing.channel_id ? `: <#${existing.channel_id}>` : "."}`);
+        const [found] = await q(conn, `
+            SELECT id, name, tag FROM tournament_teams WHERE tournament_id = ? AND (captain_discord_id = ? OR registered_by = ?)
+            ORDER BY status IN ('pending', 'accepted', 'waitlisted') DESC, id DESC LIMIT 1
+        `, [t.id, userId, userId]);
+        if (!found) throw new TournamentError("Only captains with a team in this tournament can contact the staff here.");
+        const result = await q(conn, `
+            INSERT INTO tournament_vip_tickets (tournament_id, guild_id, user_id, team_id, stage_order, created_at) VALUES (?, ?, ?, ?, 0, ?)
+        `, [t.id, t.guild_id, userId, found.id, Date.now()]);
+        return { ticketId: result.insertId, team: found };
+    });
+    return { ticket: await getTicket(ticketId), team };
+}
+
+// Every support ticket that has a channel, in all tournaments.
+export async function supportTicketsWithChannels() {
+    return q(null, "SELECT * FROM tournament_vip_tickets WHERE stage_order = 0 AND status = 'open' AND channel_id IS NOT NULL");
+}
+
 export async function getTicket(id) {
     const [row] = await q(null, "SELECT * FROM tournament_vip_tickets WHERE id = ?", [Number(id) || 0]);
     return row ?? null;
@@ -129,10 +157,10 @@ export async function setTicketChannel(ticketId, channelId) {
     await q(null, "UPDATE tournament_vip_tickets SET channel_id = ? WHERE id = ?", [channelId, ticketId]);
 }
 
-export async function listTickets(t) {
+export async function listTickets(t, { support = false } = {}) {
     return q(null, `
         SELECT vt.*, tt.name AS team_name FROM tournament_vip_tickets vt LEFT JOIN tournament_teams tt ON tt.id = vt.team_id
-        WHERE vt.tournament_id = ? ORDER BY vt.status = 'open' DESC, vt.id DESC LIMIT 100
+        WHERE vt.tournament_id = ? AND vt.stage_order ${support ? "= 0" : "> 0"} ORDER BY vt.status = 'open' DESC, vt.id DESC LIMIT 100
     `, [t.id]);
 }
 
@@ -176,8 +204,8 @@ export async function closeTicket(tournament, ticketId) {
 // ---------- ticket transcripts ----------
 
 // Tickets whose channel still exists (not yet saved and deleted).
-export async function ticketsWithChannels(t) {
-    return q(null, "SELECT * FROM tournament_vip_tickets WHERE tournament_id = ? AND channel_id IS NOT NULL", [t.id]);
+export async function ticketsWithChannels(t, { support = false } = {}) {
+    return q(null, `SELECT * FROM tournament_vip_tickets WHERE tournament_id = ? AND channel_id IS NOT NULL AND stage_order ${support ? "= 0" : "> 0"}`, [t.id]);
 }
 
 // The channel was deleted (after its transcript was saved, or it was already gone).

@@ -354,6 +354,38 @@ export async function stageStartTimes(t, stage) {
     return section ? section.days.map(d => (d.starts_at ? Number(d.starts_at) : null)) : [];
 }
 
+// ---------- staff reminders ----------
+
+const STAFF_REMINDER_MS = 2 * 60 * 60 * 1000;
+
+// Match days staff should hear about now: [{ t, section, day, title, startsAt, open, soon }].
+//   soon   starts within 2 hours: remind whoever is on it
+//   !soon  starts within 24 hours and a slot is still open
+export async function dueStaffReminders(now = Date.now()) {
+    const tournaments = await q(null, `
+        SELECT * FROM tournaments WHERE status IN ('registration', 'closed', 'in_progress')
+        AND id IN (SELECT tournament_id FROM tournament_schedule_days WHERE starts_at > ? AND starts_at <= ?)
+    `, [now, now + DAY_MS]);
+    const due = [];
+    for (const t of tournaments) {
+        for (const section of await getSchedule(t)) {
+            section.days.forEach((day, i) => {
+                const startsAt = Number(day.starts_at);
+                if (startsAt <= now || startsAt > now + DAY_MS) return;
+                const soon = startsAt - now <= STAFF_REMINDER_MS;
+                const open = day.slots.filter(s => !s.user_id);
+                if (Number(soon ? day.staff_reminded_for : day.gaps_warned_for) === startsAt || (!soon && !open.length)) return;
+                due.push({ t, section, day, title: dayTitle(section, day, i), startsAt, open, soon });
+            });
+        }
+    }
+    return due;
+}
+
+export async function markStaffReminded({ day, soon, startsAt }) {
+    await q(null, `UPDATE tournament_schedule_days SET ${soon ? "staff_reminded_for" : "gaps_warned_for"} = ? WHERE id = ?`, [startsAt, day.id]);
+}
+
 export function formatClock(ms) {
     return DateTime.fromMillis(Number(ms), { zone: ZONE }).toFormat("HH:mm");
 }
