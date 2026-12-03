@@ -25,6 +25,8 @@ import { isGroupListInteraction, handleGroupListInteraction } from './tournament
 import { startPanel } from './panel/server.js';
 import { revokeUserSessions } from './panel/auth.js';
 import { getManagerRoleId } from './services/botManager.js';
+import { startBackups } from './services/backups.js';
+import { startErrorAlerts } from './utils/errorAlerts.js';
 
 dotenv.config({ path: './src/.env' });
 
@@ -42,6 +44,8 @@ const client = new Client({
     ]
 });
 
+startErrorAlerts(client);
+
 client.announcementTypeCache = new Map();
 client.announcementProgressCache = new Map();
 
@@ -58,6 +62,7 @@ client.once(Events.ClientReady, () => {
     attachCheckIn(client);
     attachPicks(client);
     startTournamentScheduler(client);
+    startBackups();
     try {
         startPanel(client);
     } catch (error) {
