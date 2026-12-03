@@ -222,7 +222,7 @@ function columnChart(points, { height = 190, series = null } = {}) {
     const legend = series ? `<div class="legend">${series.map((name, i) => `<span><i class="key s${i + 1}"></i>${h(name)}</span>`).join("")}</div>` : "";
     const bar = p => {
         if (!p.parts) return `<div class="bar s1" data-h="${((p.value / max) * 100).toFixed(2)}"></div>`;
-        return `<div class="stack" data-h="${((total(p) / max) * 100).toFixed(2)}">${p.parts.map((v, i) => (v ? `<div class="seg s${i + 1}" data-flex="${v}"></div>` : "")).reverse().join("")}</div>`;
+        return `<div class="bar-stack" data-h="${((total(p) / max) * 100).toFixed(2)}">${p.parts.map((v, i) => (v ? `<div class="seg s${i + 1}" data-flex="${v}"></div>` : "")).reverse().join("")}</div>`;
     };
     return `${legend}<div class="colchart" data-chart-h="${height}" role="img" aria-label="${h(points.map(p => `${p.label}: ${total(p)}`).join(", "))}">
   <div class="colchart-plot">
@@ -432,13 +432,15 @@ ${sections([
 export function staffPage({ user, guild, flash, staff, masterId, names, roleMembers, permissions }) {
     const url = `${base(guild)}/staff`;
     const name = id => h(names.get(id) ?? "member who left");
-    const boxes = (selected = []) => `<div class="check-grid">${Object.entries(permissions).map(([key, label]) =>
-        `<label class="check"><input type="checkbox" name="perm_${key}" value="1"${selected.includes(key) ? " checked" : ""}> ${h(label)}</label>`).join("")}</div>`;
+    // Ticking Admin hides the separate permissions (panel.css).
+    const boxes = (selected = [], admin = false) => `<div class="staff-perms"><label class="check"><input type="checkbox" name="admin" value="1"${admin ? " checked" : ""}> <span><b>Admin</b> <span class="muted">(every permission)</span></span></label>
+  <div class="check-grid">${Object.entries(permissions).map(([key, label]) =>
+        `<label class="check"><input type="checkbox" name="perm_${key}" value="1"${selected.includes(key) ? " checked" : ""}> ${h(label)}</label>`).join("")}</div></div>`;
     const listed = new Set([masterId, ...staff.map(s => s.user_id)]);
     const waiting = roleMembers.filter(m => !listed.has(m.id));
     const rows = staff.map(s => `<details class="card staff-row">
-  <summary><strong>${name(s.user_id)}</strong> <span class="muted small">${s.permissions.length ? s.permissions.map(p => h(p)).join(", ") : "view only"}</span></summary>
-  <form method="post" action="${url}/${h(s.user_id)}" class="stack">${boxes(s.permissions)}<div class="actions"><button class="small primary">Save</button></div></form>
+  <summary><strong>${name(s.user_id)}</strong> <span class="muted small">${s.admin ? "Admin" : s.permissions.length ? s.permissions.map(p => h(p)).join(", ") : "view only"}</span></summary>
+  <form method="post" action="${url}/${h(s.user_id)}" class="stack">${boxes(s.permissions, s.admin)}<div class="actions"><button class="small primary">Save</button></div></form>
   <form method="post" action="${url}/${h(s.user_id)}/delete" data-confirm="Remove ${name(s.user_id)} from the panel?"><button class="small danger">Remove from staff</button></form>
 </details>`).join("");
     const master = `<section class="card">
@@ -450,7 +452,7 @@ ${sections([
         { id: "master", title: "Master", icon: "crown", html: master,
             desc: "Changed with <code>/botmanager master</code> by the server owner or the current master. The bot's developer always has full access, to help with setup." },
         { id: "staff", title: "Staff", icon: "users-three",
-            desc: "Who can use the panel for this server and what each may do. Someone with nothing ticked can look but not change anything. Everyone can claim their own schedule slots.",
+            desc: "Who can use the panel for this server and what each may do. Everyone on this list can look around and claim schedule tasks (host, spectator, results). Tick what else they may do.",
             html: (rows || `<section class="card"><p class="muted">No staff added yet.</p></section>`) + settingCard({
                 title: "Add staff", action: url,
                 body: `<label class="short-field">Member<input name="member" placeholder="Username or user ID" required></label>${boxes([])}`,

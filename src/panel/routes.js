@@ -45,7 +45,7 @@ import * as Schedule from "../services/tournament/schedule.js";
 import { getTicketFile, getTicketTranscript, getVipStages, listTickets, setVipOptions, setVipStages } from "../services/tournament/vip.js";
 import { finishTicket, postVipMessage } from "../tournament/vipTickets.js";
 import { createTournamentChannels, describeChannels, ensureVipCategory } from "../tournament/tournamentChannels.js";
-import { can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff } from "../services/panelAccess.js";
+import { ALL_PERMISSIONS, can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff } from "../services/panelAccess.js";
 import { getManagerRoleId } from "../services/botManager.js";
 import { allowed, hideForbidden, isMasterLevel } from "./permissionRules.js";
 import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams, setBotCheckInPercent } from "../services/tournament/testMode.js";
@@ -210,7 +210,7 @@ export function guildRouter(client) {
         if (member.user.bot) throw new TournamentError("Bots can't be panel staff.");
         return member;
     }
-    const permsFrom = body => Object.keys(PERMISSIONS).filter(p => body[`perm_${p}`] === "1");
+    const permsFrom = body => (body.admin === "1" ? ALL_PERMISSIONS : ALL_PERMISSIONS.filter(p => body[`perm_${p}`] === "1"));
     const staffBack = (req, res, next) => { req.backPath = "/staff"; next(); };
 
     router.post("/staff", staffBack, action(async req => {

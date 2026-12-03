@@ -7,7 +7,7 @@ import { q } from "./tournament/db.js";
 //   master     one per server, set with /botmanager master (by the server owner, the
 //              developer or the current master). Every permission, and manages staff.
 //   staff      added by the master on the panel's Staff page, each with their own
-//              permissions (none ticked = view only).
+//              permissions (none ticked = view only), or as an admin with all of them.
 //   manager    a server with no master yet works as before: members with the bot
 //              manager role (/botmanager role) get every permission. Once a master is
 //              set, only the master, the developer and listed staff get in.
@@ -20,7 +20,7 @@ export const PERMISSIONS = {
     results: "Enter results",
     publish: "Publish results (visibility, results sheets, team lists)",
     matchday: "Run match days (check-in, room info)",
-    schedule: "Edit the schedule (anyone can claim their own slots)",
+    schedule: "Change the schedule (stages, dates, match days and staff slots)",
     stages: "Draw groups and finish stages (games, group channels)",
     messages: "Discord messages (sign-up, rules, information, announcements)",
     tournaments: "Create tournaments, change settings, open and close registration",
@@ -28,6 +28,7 @@ export const PERMISSIONS = {
     server: "Server tools (results sheet templates, log channel)",
 };
 export const ALL_PERMISSIONS = Object.keys(PERMISSIONS);
+const ADMIN = "admin"; // stored instead of the list, so admins also get permissions added later
 
 // Bumped on every access change so cached panel logins re-check straight away.
 let version = 0;
@@ -55,11 +56,17 @@ export async function canSetMaster(guild, userId) {
     return (await getMasterId(guild.id)) === userId;
 }
 
-const parsePerms = text => String(text ?? "").split(",").filter(p => PERMISSIONS[p]);
+function parsePerms(text) {
+    const perms = String(text ?? "").split(",");
+    return perms.includes(ADMIN) ? ALL_PERMISSIONS : perms.filter(p => PERMISSIONS[p]);
+}
 
 export async function listStaff(guildId) {
     const rows = await q(null, "SELECT * FROM panel_staff WHERE guild_id = ? ORDER BY added_at", [guildId]);
-    return rows.map(r => ({ ...r, permissions: parsePerms(r.permissions) }));
+    return rows.map(r => {
+        const permissions = parsePerms(r.permissions);
+        return { ...r, permissions, admin: permissions.length === ALL_PERMISSIONS.length };
+    });
 }
 
 export async function saveStaff(guildId, userId, permissions, addedBy) {
@@ -67,7 +74,7 @@ export async function saveStaff(guildId, userId, permissions, addedBy) {
     await q(null, `
         INSERT INTO panel_staff (guild_id, user_id, permissions, added_by, added_at) VALUES (?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE permissions = VALUES(permissions)
-    `, [guildId, userId, perms.join(","), addedBy, Date.now()]);
+    `, [guildId, userId, perms.length === ALL_PERMISSIONS.length ? ADMIN : perms.join(","), addedBy, Date.now()]);
     bump();
 }
 
