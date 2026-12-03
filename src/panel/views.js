@@ -1972,9 +1972,9 @@ export function supportPage({ ctx, t, tickets, names }) {
   <td>${x.status === "open" ? `<form method="post" action="${url}/support/${x.id}/close" data-confirm="Close this ticket? Its channel is deleted and the messages are kept here."><button class="small">Close</button></form>` : ""}</td>
 </tr>`).join("");
     const body = `<h1>Support tickets</h1>
-<p class="muted">Captains press <b>Contact staff</b> on the sign-up or check-in message to talk to the staff in a private channel. When a ticket is closed its messages are kept here.</p>
+<p class="muted">Players and captains press <b>Contact staff</b> in the support channel to talk to the staff in a private channel. When a ticket is closed its messages are kept here.</p>
 <section class="card">${tickets.length
-        ? `<div class="scroll"><table class="compact"><thead><tr><th>Captain</th><th>Team</th><th>Opened</th><th>Status</th><th>Messages</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+        ? `<div class="scroll"><table class="compact"><thead><tr><th>Opened by</th><th>Team</th><th>Date</th><th>Status</th><th>Messages</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
         : `<p class="muted small">No tickets yet.</p>`}</section>`;
     return tournamentLayout({ ctx, t, active: "support", title: "Support tickets", body, width: "narrow" });
 }
@@ -2016,7 +2016,7 @@ export function vipTicketPage({ ctx, t, transcript, names, roles = new Map(), st
 </div>`).join("");
     const receipts = messages.reduce((n, m) => n + m.files.length, 0);
     const body = `<div class="page-head"><div><h1>${kind} #${ticket.id} ${badge(STATUS[ticket.status], ticket.status === "paid" ? "accepted" : ticket.status === "open" ? "pending" : "denied")}</h1>
-  <p class="muted">${h(ticket.team_name ?? "Team removed")}${ticket.team_tag ? ` [${h(ticket.team_tag)}]` : ""} · ${support ? "opened by" : `${h(stageName)} · bought by`} ${h(names.get(ticket.user_id) ?? ticket.user_id)}</p></div>
+  <p class="muted">${h(ticket.team_name ?? (ticket.team_id ? "Team removed" : "No team"))}${ticket.team_tag ? ` [${h(ticket.team_tag)}]` : ""} · ${support ? "opened by" : `${h(stageName)} · bought by`} ${h(names.get(ticket.user_id) ?? ticket.user_id)}</p></div>
   <a class="button" href="${back}#tickets">${icon("arrow-left")} All tickets</a></div>
 ${kpis([
         kpi({ label: "Opened", value: `<span class="kpi-date">${h(formatTime(ticket.created_at))}</span>`, icon: "clock-counter-clockwise" }),

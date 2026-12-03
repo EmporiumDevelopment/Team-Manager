@@ -124,7 +124,7 @@ export async function openTicket(tournament, userId, team) {
 }
 
 // Opens a support ticket for userId's team, whatever happened to it: a denied or removed
-// team may have the most to ask. Returns { ticket, team }.
+// team may have the most to ask. Players without a team can open one too. Returns { ticket, team or null }.
 export async function openSupportTicket(tournament, userId) {
     const { ticketId, team } = await withTransaction(async conn => {
         const t = await lockTournament(conn, tournament.id);
@@ -134,11 +134,10 @@ export async function openSupportTicket(tournament, userId) {
             SELECT id, name, tag FROM tournament_teams WHERE tournament_id = ? AND (captain_discord_id = ? OR registered_by = ?)
             ORDER BY status IN ('pending', 'accepted', 'waitlisted') DESC, id DESC LIMIT 1
         `, [t.id, userId, userId]);
-        if (!found) throw new TournamentError("Only captains with a team in this tournament can contact the staff here.");
         const result = await q(conn, `
             INSERT INTO tournament_vip_tickets (tournament_id, guild_id, user_id, team_id, stage_order, created_at) VALUES (?, ?, ?, ?, 0, ?)
-        `, [t.id, t.guild_id, userId, found.id, Date.now()]);
-        return { ticketId: result.insertId, team: found };
+        `, [t.id, t.guild_id, userId, found?.id ?? 0, Date.now()]);
+        return { ticketId: result.insertId, team: found ?? null };
     });
     return { ticket: await getTicket(ticketId), team };
 }

@@ -25,7 +25,7 @@ export const LAYOUT = [
     { key: "results_channel_id", name: "results", access: "read", topic: "Standings after each game." },
     { key: "rules_channel_id", name: "rules", access: "read", topic: "Tournament rules." },
     { key: "signup_channel_id", name: "registration", access: "read", topic: "Register your team here." },
-    { key: "support_channel_id", name: "support", access: "read", topic: "Captains: open a private chat with the staff." },
+    { key: "support_channel_id", name: "support", access: "read", topic: "Need help? Open a private chat with the staff." },
     { key: "captain_chat_channel_id", name: "captain-chat", access: "captains", topic: "Chat for team captains." },
     { key: "staff_chat_channel_id", name: "staff-chat", access: "team", topic: "Chat for tournament staff, and reminders for the schedule." },
     { key: "log", name: "tournament-logs", access: "staff", topic: "What staff and the bot did." },

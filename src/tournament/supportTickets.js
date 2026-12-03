@@ -7,9 +7,9 @@ import { reportFailure, sendTournamentLog } from "./log.js";
 import { staffMembers } from "./tournamentChannels.js";
 import { finishTicket, removeTicketChannel } from "./vipTickets.js";
 
-// Private conversations between a captain and the staff. "Contact staff" (in the
+// Private conversations between a player (or captain) and the staff. "Contact staff" (in the
 // support channel, and on the sign-up and check-in messages) asks what's wrong, then opens a channel in the tournament's
-// category that only that captain and the staff see. They stay open after the tournament
+// category that only that person and the staff see. They stay open after the tournament
 // ends (disputes, prizes) until someone closes them or the category is deleted; what was
 // said is kept on the panel.
 //
@@ -27,17 +27,30 @@ export function supportButton(t) {
     return new ButtonBuilder().setCustomId(`${PREFIX}:open:${t.id}`).setLabel("Contact staff").setEmoji("💬").setStyle(ButtonStyle.Secondary);
 }
 
-// Support channels without their message (new, or reinstated) get it.
+const supportMessage = t => ({
+    embeds: [new EmbedBuilder().setColor(COLOUR).setTitle("💬 Need help?")
+        .setDescription("Press **Contact staff** and tell us what's wrong. You'll get a private channel with the staff.")],
+    components: [new ActionRowBuilder().addComponents(supportButton(t))],
+});
+
+let refreshed = false;
+
+// Support channels without their message (new, or reinstated) get it. The ones already
+// posted are updated once at start-up, so a changed text reaches them.
 export async function postSupportMessages(client) {
+    if (!refreshed) {
+        refreshed = true;
+        for (const t of await q(null, "SELECT * FROM tournaments WHERE support_message_id IS NOT NULL AND status NOT IN ('completed', 'cancelled')")) {
+            const channel = client.guilds.cache.get(t.guild_id)?.channels.cache.get(t.support_channel_id);
+            await channel?.messages.edit(t.support_message_id, supportMessage(t))
+                .catch(error => console.warn(`[support] Couldn't update the message of tournament ${t.id}:`, error.message)); // e.g. staff deleted it
+        }
+    }
     for (const t of await q(null, "SELECT * FROM tournaments WHERE support_channel_id IS NOT NULL AND support_message_id IS NULL")) {
         const channel = client.guilds.cache.get(t.guild_id)?.channels.cache.get(t.support_channel_id);
         if (!channel) continue;
         try {
-            const message = await channel.send({
-                embeds: [new EmbedBuilder().setColor(COLOUR).setTitle("💬 Need help?")
-                    .setDescription("Captains: press **Contact staff** and tell us what's wrong. You'll get a private channel with the staff.")],
-                components: [new ActionRowBuilder().addComponents(supportButton(t))],
-            });
+            const message = await channel.send(supportMessage(t));
             await setChannels(t.id, { support_message_id: message.id });
         } catch (error) {
             await reportFailure(client, t, "post the support message", error);
@@ -65,16 +78,19 @@ function access(guild, userId, staff, managerRoleId) {
 export async function startSupportTicket(client, t, member, problem) {
     const { ticket, team } = await openSupportTicket(t, member.id);
     const { guild } = member;
+    const name = team?.name ?? member.displayName ?? member.user?.username ?? "player";
+    // Discord allows 50 channels in a category; past that, tickets open outside it.
+    const full = [...guild.channels.cache.values()].filter(c => c.parentId && c.parentId === t.discord_category_id).length >= 50;
     let channel;
     try {
         const [staff, managerRoleId] = await Promise.all([staffMembers(guild, t), getManagerRoleId(guild.id)]);
         channel = await guild.channels.create({
-            name: `help-${team.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "") || ticket.id}`.slice(0, 90),
+            name: `help-${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "") || ticket.id}`.slice(0, 90),
             type: ChannelType.GuildText,
-            parent: guild.channels.cache.has(t.discord_category_id) ? t.discord_category_id : undefined,
-            topic: `${team.name} and the staff of ${t.name}.`,
+            parent: !full && guild.channels.cache.has(t.discord_category_id) ? t.discord_category_id : undefined,
+            topic: `${name} and the staff of ${t.name}.`,
             permissionOverwrites: access(guild, member.id, staff, managerRoleId),
-            reason: `Support ticket for ${team.name}`,
+            reason: `Support ticket for ${name}`,
         });
         await setTicketChannel(ticket.id, channel.id);
         const pinged = staff.filter(id => id !== member.id).slice(0, 50);
@@ -82,7 +98,7 @@ export async function startSupportTicket(client, t, member, problem) {
         await channel.send({
             content: [`<@${member.id}>`, ...pinged.map(id => `<@${id}>`), roleId ? `<@&${roleId}>` : ""].filter(Boolean).join(" "),
             allowedMentions: { users: [member.id, ...pinged], roles: roleId ? [roleId] : [] },
-            embeds: [new EmbedBuilder().setColor(COLOUR).setTitle(`💬 ${team.name} [${team.tag}]`.slice(0, 256))
+            embeds: [new EmbedBuilder().setColor(COLOUR).setTitle(`💬 ${name}${team ? ` [${team.tag}]` : ""}`.slice(0, 256))
                 .setDescription(`${problem}\n\n*Only you and the staff can see this channel.*`)],
             components: [new ActionRowBuilder().addComponents(
                 new ButtonBuilder().setCustomId(`${PREFIX}:close:${ticket.id}`).setLabel("Close ticket").setStyle(ButtonStyle.Secondary),
@@ -95,7 +111,7 @@ export async function startSupportTicket(client, t, member, problem) {
         await reportFailure(client, t, "open a support ticket", error);
         throw new TournamentError("I couldn't open your ticket. Please message a staff member.");
     }
-    sendTournamentLog(client, t.guild_id, `💬 **${team.name}** (${t.name}) opened a support ticket: <#${channel.id}>`);
+    sendTournamentLog(client, t.guild_id, `💬 **${name}** (${t.name}) opened a support ticket: <#${channel.id}>`);
     return channel;
 }
 
@@ -133,7 +149,7 @@ export async function handleSupportInteraction(interaction) {
             const t = ticket ? await getTournament(ticket.tournament_id, interaction.guildId) : null;
             if (!t) return reply("This ticket no longer exists.");
             if (ticket.status !== "open") return reply("This ticket is already closing.");
-            if (interaction.user.id !== ticket.user_id && !(await isBotManager(interaction.member))) return reply("Only the captain or the staff can close this ticket.");
+            if (interaction.user.id !== ticket.user_id && !(await isBotManager(interaction.member))) return reply("Only the person who opened it or the staff can close this ticket.");
             await finishTicket(interaction.client, t, ticket.id);
             sendTournamentLog(interaction.client, t.guild_id, `💬 Support ticket of <@${ticket.user_id}> (${t.name}) closed by <@${interaction.user.id}>.`);
             return interaction.reply("🔒 Closing this ticket in a few seconds…");
