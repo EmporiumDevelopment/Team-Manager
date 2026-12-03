@@ -1,5 +1,6 @@
 import { EmbedBuilder, PermissionFlagsBits } from "discord.js";
-import { getTournamentLogChannel } from "../services/tournament/tournaments.js";
+import { getTournament, getTournamentLogChannel } from "../services/tournament/tournaments.js";
+import { TournamentError } from "../services/tournament/db.js";
 import { sendLogEmbed } from "../utils/logger.js";
 
 // Tournament activity goes to the server's tournament logs channel (/tournament
@@ -31,6 +32,35 @@ export async function sendTournamentLog(client, guildId, message) {
     } catch (error) {
         console.error(`[tournament] Couldn't write a tournament log for guild ${guildId}:`, error.message);
     }
+}
+
+// Discord updates run after the panel (or a captain) was already told it worked. When one
+// fails, staff hear about it in the logs channel: "Couldn't <what>". The same problem is
+// posted at most once an hour. console.error also alerts the developer (errorAlerts.js).
+const reported = new Map();
+
+export async function reportFailure(client, tournament, what, error) {
+    console.error(`[tournament] Couldn't ${what} (tournament ${tournament.id}):`, error);
+    try {
+        const key = `${tournament.id}:${what}`;
+        if (Date.now() - (reported.get(key) ?? 0) < WARN_EVERY_MS) return;
+        const t = await getTournament(tournament.id, tournament.guild_id);
+        if (!t) return; // deleted in the meantime: nothing left to update
+        reported.set(key, Date.now());
+        const why = error instanceof TournamentError ? error.message
+            : [50001, 50013].includes(error?.code) ? "The bot is missing a permission for it."
+            : "Something went wrong and the error has been logged.";
+        await sendTournamentLog(client, t.guild_id, `⚠️ **${t.name}**: couldn't ${what}. ${why}`);
+    } catch (failure) {
+        console.error("[tournament] Couldn't report a failure:", failure.message);
+    }
+}
+
+// The channel a message has to go to, or an error staff can act on.
+export async function requireChannel(client, channelId, name) {
+    const channel = await client.channels.fetch(channelId).catch(() => null);
+    if (!channel?.send) throw new TournamentError(`The ${name} channel was deleted, or the bot can't see it.`);
+    return channel;
 }
 
 // Why the bot can't post in the logs channel, or null when it can (for the panel).

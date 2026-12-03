@@ -4,7 +4,7 @@ import { listTeams } from "../services/tournament/teams.js";
 import { getStructure, groupChannelIds, setGroupSpace, setStageCategory } from "../services/tournament/draw.js";
 import { getManagerRoleId } from "../services/botManager.js";
 import { groupColour, groupLabel, groupShortName, groupSlug } from "../services/tournament/groupNames.js";
-import { sendTournamentLog } from "./log.js";
+import { requireChannel, sendTournamentLog } from "./log.js";
 
 // Each group of a running stage gets its own Discord space, created by the bot:
 //   a role "Red · <tournament>" given to the captains in that group, and channels
@@ -318,9 +318,9 @@ export async function handleGroupListInteraction(interaction) {
 export async function announceGroups(client, tournamentId, guildId, stageId) {
     const { t, guild } = await context(client, tournamentId, guildId);
     if (!t?.announce_channel_id || !guild) return false;
-    const channel = await client.channels.fetch(t.announce_channel_id).catch(() => null);
     const stage = (await getStructure(t.id)).find(s => s.id === Number(stageId));
-    if (!channel?.send || !stage?.groups.length) return false;
+    if (!stage?.groups.length) return false;
+    const channel = await requireChannel(client, t.announce_channel_id, "announcements");
     const role = t.captain_role_id && guild.roles.cache.has(t.captain_role_id) ? t.captain_role_id : null;
     await channel.send({
         content: `${role ? `<@&${role}> ` : ""}🎲 The groups for **${stage.name}** are out.`,

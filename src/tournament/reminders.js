@@ -1,6 +1,6 @@
 import { EmbedBuilder } from "discord.js";
 import { addScheduledJob } from "./scheduler.js";
-import { sendTournamentLog } from "./log.js";
+import { reportFailure, requireChannel, sendTournamentLog } from "./log.js";
 import { dueReminders, mapForGame, markReminderSent } from "../services/tournament/matchday.js";
 import { getStructure } from "../services/tournament/draw.js";
 import { stageStartTimes } from "../services/tournament/schedule.js";
@@ -33,8 +33,8 @@ export function reminderPayload(t, stage, group, gameAt) {
 }
 
 export async function sendReminder(client, { t, stage, group, gameAt }) {
-    const channel = group.announce_channel_id ? await client.channels.fetch(group.announce_channel_id).catch(() => null) : null;
-    if (!channel?.send) return false;
+    if (!group.announce_channel_id) return false;
+    const channel = await requireChannel(client, group.announce_channel_id, "group's announcements");
     await channel.send(reminderPayload(t, stage, group, gameAt));
     await sendTournamentLog(client, t.guild_id, `⏰ "Starting soon" sent to **${groupLabel(stage, group)}** (${t.name}), first game ${ts(gameAt, "t")}.`);
     return true;
@@ -47,7 +47,7 @@ export function attachReminders() {
     addScheduledJob(async (client, now) => {
         for (const due of await dueReminders(now, stageStartTimes, getStructure)) {
             if (!(await markReminderSent(due.group.id, now))) continue; // sent once, even if posting fails
-            await sendReminder(client, due).catch(error => console.error("[tournament] Game reminder failed:", error.message));
+            await sendReminder(client, due).catch(error => reportFailure(client, due.t, `send the "Starting soon" reminder to ${groupLabel(due.stage, due.group)}`, error));
         }
     });
 }

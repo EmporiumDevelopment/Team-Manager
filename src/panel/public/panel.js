@@ -269,6 +269,10 @@ document.addEventListener("submit", async event => {
             headers: { "X-Panel-Fetch": "1", Accept: "application/json" },
         });
         const json = (response.headers.get("content-type") ?? "").includes("application/json") ? await response.json() : null;
+        if (!json && !response.ok) {
+            toast("That didn't work. Reload the page and try again.", "err");
+            return;
+        }
         if (!json) {
             // Not a panel action (it answered with a page): go where it went.
             leaving = true;

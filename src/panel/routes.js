@@ -27,7 +27,7 @@ import {
 import {
     PostError, deleteTournamentMessages, removeScheduleMessage, postSignupMessage, postTournamentMessage, refreshSignupMessage, refreshTournamentMessage, republishAll,
 } from "../tournament/discord.js";
-import { sendTournamentLog, logChannelProblem } from "../tournament/log.js";
+import { reportFailure, sendTournamentLog, logChannelProblem } from "../tournament/log.js";
 import { buildStageSpaces, deleteStageSpaces, spaceProblem, syncStageRoles } from "../tournament/groupSpaces.js";
 import { clearCaptainRoles } from "../tournament/captainRoles.js";
 import {
@@ -597,7 +597,7 @@ export function guildRouter(client) {
         const updating = req.t.schedule_message_id && req.t.schedule_channel_id === channelId;
         await postTournamentMessage(client, req.t, "schedule", channelId);
         // The information message stops carrying the schedule once it has its own message.
-        await refreshTournamentMessage(client, await requireTournament(req.t.id, req.guild.id), "info").catch(() => {});
+        await refreshTournamentMessage(client, await requireTournament(req.t.id, req.guild.id), "info").catch(error => reportFailure(client, req.t, "update the information message", error));
         log(req, `📅 Schedule for **${req.t.name}** ${updating ? "updated" : "posted"} in <#${channelId}>`);
         return { ok: updating ? "Schedule message updated." : "Schedule posted. It updates by itself when you change the schedule." };
     }));
@@ -735,7 +735,7 @@ export function guildRouter(client) {
 
     tournament.post("/status", action(async req => {
         const updated = await setStatus(req.t, req.body.action);
-        await refreshSignupMessage(client, req.t.id, req.guild.id).catch(() => {});
+        await refreshSignupMessage(client, req.t.id, req.guild.id).catch(error => reportFailure(client, req.t, "update the sign-up message", error));
         log(req, `🏆 **${req.t.name}** is now ${updated.status.replace("_", " ")}`);
         return { ok: `Tournament is now: ${updated.status.replace("_", " ")}.` };
     }));
@@ -764,7 +764,7 @@ export function guildRouter(client) {
         if (updated.placement_points !== req.t.placement_points || updated.kill_points !== req.t.kill_points) {
             for (const stage of await getStructure(req.t.id)) emit("results", { tournament: updated, stageId: stage.id });
         }
-        await refreshSignupMessage(client, req.t.id, req.guild.id).catch(() => {});
+        await refreshSignupMessage(client, req.t.id, req.guild.id).catch(error => reportFailure(client, req.t, "update the sign-up message", error));
         return { ok: "Settings saved." };
     }));
 

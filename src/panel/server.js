@@ -74,6 +74,8 @@ export function startPanel(client) {
     // eslint-disable-next-line no-unused-vars
     app.use((error, req, res, next) => {
         console.error("[panel] Request failed:", error);
+        // Sent in the background by panel.js: the message shows on the page, which keeps what was typed.
+        if (req.get("X-Panel-Fetch") === "1") return res.status(500).json({ err: "Something went wrong, so this may not have been saved. The error has been logged. Check before trying again." });
         message(res, 500, "Something went wrong", "The error has been logged. Try again.");
     });
 

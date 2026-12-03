@@ -5,7 +5,7 @@ import { groupLabel } from "../services/tournament/groupNames.js";
 import { q, TournamentError } from "../services/tournament/db.js";
 import { tournamentEvents } from "../services/tournament/events.js";
 import { addScheduledJob } from "./scheduler.js";
-import { sendTournamentLog } from "./log.js";
+import { reportFailure, requireChannel, sendTournamentLog } from "./log.js";
 import { syncActiveStageRoles } from "./groupSpaces.js";
 
 // Discord side of check-in: one message per group in its announcements channel with
@@ -90,7 +90,7 @@ export async function refreshCheckInMessages(client, tournamentId, guildId, stag
         if (!group.checkin_message_id || !group.announce_channel_id) continue;
         const channel = await client.channels.fetch(group.announce_channel_id).catch(() => null);
         const message = await channel?.messages?.fetch(group.checkin_message_id).catch(() => null);
-        if (message) await message.edit(checkInMessage(t, state, group)).catch(() => {});
+        if (message) await message.edit(checkInMessage(t, state, group)).catch(error => reportFailure(client, t, "update a check-in message", error));
     }
 }
 
@@ -113,8 +113,8 @@ export async function handleCheckInInteraction(interaction) {
 // check in fast so the games aren't held up.
 export async function announceReplacement(client, { groupId, removed, replacement, deadline }) {
     const [group] = await q(null, "SELECT announce_channel_id FROM tournament_groups WHERE id = ?", [groupId]);
-    const channel = group?.announce_channel_id ? await client.channels.fetch(group.announce_channel_id).catch(() => null) : null;
-    if (!channel?.send || !replacement) return;
+    if (!group?.announce_channel_id || !replacement) return;
+    const channel = await requireChannel(client, group.announce_channel_id, "group's announcements");
     const captain = replacement.captain_discord_id;
     const until = deadline ? ` You have until ${ts(deadline, "t")} (${ts(deadline, "R")}), or the spot goes to the next team.` : "";
     await channel.send({
@@ -135,9 +135,9 @@ export function attachCheckIn(client) {
         clearTimeout(timers.get(key));
         timers.set(key, setTimeout(() => {
             timers.delete(key);
-            run().catch(error => console.error("[tournament] Check-in message update failed:", error));
+            run().catch(error => reportFailure(client, tournament, kind === "opened" ? "post the check-in messages" : "update the check-in messages", error));
             // Replacements need their group role, removed teams lose it.
-            syncActiveStageRoles(client, tournament.id, tournament.guild_id).catch(() => {});
+            syncActiveStageRoles(client, tournament.id, tournament.guild_id).catch(error => reportFailure(client, tournament, "update the group roles", error));
         }, kind === "opened" ? 0 : 1500));
     });
 
@@ -156,7 +156,7 @@ export function attachCheckIn(client) {
                 await sendTournamentLog(jobClient, t.guild_id, `📋 Check-in for **${t.name}** is closed.`);
             } else if (action.removed) {
                 await sendTournamentLog(jobClient, t.guild_id, `⏱️ **${action.removed.name}** missed the check-in for **${t.name}** and was removed.${action.replacement ? ` **${action.replacement.name}** moved up from the waitlist into its spot.` : " The waitlist is empty, so the spot stays open."}`);
-                if (action.replacement) await announceReplacement(jobClient, action).catch(error => console.error("[tournament] Replacement announcement failed:", error.message));
+                if (action.replacement) await announceReplacement(jobClient, action).catch(error => reportFailure(jobClient, t, `tell ${action.replacement.name} they've moved up from the waitlist`, error));
             }
         }
     });

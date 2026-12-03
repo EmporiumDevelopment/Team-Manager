@@ -7,7 +7,7 @@ import { tournamentEvents } from "../services/tournament/events.js";
 import { getTeam } from "../services/tournament/teams.js";
 import { dmCaptain } from "./discord.js";
 import { syncTeamCaptainRole } from "./captainRoles.js";
-import { sendTournamentLog } from "./log.js";
+import { reportFailure, sendTournamentLog } from "./log.js";
 import { groupColour } from "../services/tournament/groupNames.js";
 
 // Discord side of day picks: one message per stage with its groups (days), how many
@@ -115,7 +115,7 @@ export async function refreshPickMessage(client, tournamentId, guildId, roundId,
         await setRoundMessage(round.id, null, null);
         return;
     }
-    await message.edit(pickMessage(t, await getRoundView(t, round))).catch(() => {});
+    await message.edit(pickMessage(t, await getRoundView(t, round)));
 }
 
 // Messages every captain whose team hasn't picked yet. Returns { sent, missing }.
@@ -157,21 +157,21 @@ export async function handlePickInteraction(interaction) {
 
 export function attachPicks(client) {
     const timers = new Map();
-    const later = (key, fn, ms = 1500) => {
+    const later = (key, tournament, what, fn, ms = 1500) => {
         clearTimeout(timers.get(key));
         timers.set(key, setTimeout(() => {
             timers.delete(key);
-            fn().catch(error => console.error(`[tournament] ${key} failed:`, error));
+            fn().catch(error => reportFailure(client, tournament, what, error));
         }, ms));
     };
 
     tournamentEvents.on("picks", ({ tournament, roundId, kind }) => {
         if (kind === "opened") {
             clearTimeout(timers.get(`picks:${roundId}`));
-            later(`picks-post:${roundId}`, () => postPickMessage(client, tournament.id, tournament.guild_id, roundId), 0);
+            later(`picks-post:${roundId}`, tournament, "post the day picks message", () => postPickMessage(client, tournament.id, tournament.guild_id, roundId), 0);
             return;
         }
-        later(`picks:${roundId}`, () => refreshPickMessage(client, tournament.id, tournament.guild_id, roundId, { remove: kind === "cancelled" }));
+        later(`picks:${roundId}`, tournament, "update the day picks message", () => refreshPickMessage(client, tournament.id, tournament.guild_id, roundId, { remove: kind === "cancelled" }));
     });
 
     // After a draw with picks: captains hear why they're waiting, out, or in after all.
@@ -183,8 +183,8 @@ export function attachPicks(client) {
             const notify = async (id, text) => {
                 const team = teams.get(id);
                 if (!team) return;
-                await syncTeamCaptainRole(client, t.id, t.guild_id, team.id).catch(() => {});
-                await dmCaptain(client, t, team, text).catch(() => {});
+                await syncTeamCaptainRole(client, t.id, t.guild_id, team.id).catch(error => reportFailure(client, t, "update a captain's role", error));
+                await dmCaptain(client, t, team, text).catch(error => reportFailure(client, t, "message a captain", error));
             };
             for (const { id, reason } of waitlisted) await notify(id, `⏳ **${t.name}**: ${reason}`);
             for (const id of lost) {
@@ -198,6 +198,6 @@ export function attachPicks(client) {
                 movedIn.length ? `${movedIn.length} moved up (${names(movedIn)})` : null,
             ].filter(Boolean);
             if (parts.length) await sendTournamentLog(client, t.guild_id, `📅 ${stageName} of **${t.name}** drawn from day picks: ${parts.join(" · ")}.`.slice(0, 1900));
-        })().catch(error => console.error("[tournament] Day picks outcome failed:", error));
+        })().catch(error => reportFailure(client, tournament, "tell captains how the day picks turned out", error));
     });
 }

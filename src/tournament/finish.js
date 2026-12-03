@@ -10,7 +10,7 @@ import { getSchedule } from "../services/tournament/schedule.js";
 import { deleteAllSpaces } from "./groupSpaces.js";
 import { LAYOUT, applyTournamentVisibility, createTournamentChannels } from "./tournamentChannels.js";
 import { dmCaptain, postTournamentMessage, republishAll } from "./discord.js";
-import { sendTournamentLog } from "./log.js";
+import { reportFailure, sendTournamentLog } from "./log.js";
 
 // Wrapping a tournament up once its last stage is finished:
 //   1. Announce winners: the podium and prizes in the tournament's announcements channel
@@ -165,19 +165,19 @@ export async function reinstateOnDiscord(client, t) {
     const made = await createTournamentChannels(client, t, { vip: false });
     if (made.problem) throw new TournamentError(`Couldn't create the channels: ${made.problem}`);
     let fresh = await getTournament(t.id, t.guild_id);
-    await applyTournamentVisibility(client, fresh).catch(() => {});
+    await applyTournamentVisibility(client, fresh).catch(error => reportFailure(client, t, "change who can see the channels", error));
     const posted = [];
     for (const kind of ["rules", "info"]) {
         if (!fresh[`${kind}_channel_id`]) continue;
-        await postTournamentMessage(client, fresh, kind, fresh[`${kind}_channel_id`]).then(() => posted.push(kind === "info" ? "information" : kind)).catch(() => {});
+        await postTournamentMessage(client, fresh, kind, fresh[`${kind}_channel_id`]).then(() => posted.push(kind === "info" ? "information" : kind)).catch(error => reportFailure(client, t, `post the ${kind === "info" ? "information" : kind} message`, error));
         fresh = await getTournament(t.id, t.guild_id);
     }
     if (fresh.schedule_channel_id && (await getSchedule(fresh)).length) {
-        await postTournamentMessage(client, fresh, "schedule", fresh.schedule_channel_id).then(() => posted.push("schedule")).catch(() => {});
+        await postTournamentMessage(client, fresh, "schedule", fresh.schedule_channel_id).then(() => posted.push("schedule")).catch(error => reportFailure(client, t, "post the schedule", error));
         fresh = await getTournament(t.id, t.guild_id);
     }
     if (fresh.results_channel_id) {
-        await republishAll(client, fresh, null).then(() => posted.push("standings")).catch(() => {});
+        await republishAll(client, fresh, null).then(() => posted.push("standings")).catch(error => reportFailure(client, t, "post the standings", error));
     }
     if (fresh.winners_announced_at && fresh.announce_channel_id) {
         const final = await finalStandings(fresh);
@@ -188,7 +188,7 @@ export async function reinstateOnDiscord(client, t) {
             posted.push("winners");
         }
     }
-    if (fresh.archived_at) await archiveChannels(client, fresh, { log: false }).catch(() => {});
+    if (fresh.archived_at) await archiveChannels(client, fresh, { log: false }).catch(error => reportFailure(client, t, "make the channels read-only", error));
     await sendTournamentLog(client, t.guild_id, `♻️ **${t.name}** was reinstated on Discord (${made.created} channel${made.created === 1 ? "" : "s"} created${posted.length ? `; posted ${posted.join(", ")}` : ""}).`);
     return { created: made.created, posted };
 }

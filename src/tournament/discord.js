@@ -15,6 +15,7 @@ import { prizeText } from "../services/tournament/prizes.js";
 import { getVipStages } from "../services/tournament/vip.js";
 import { penaltyLabel } from "../services/tournament/penalties.js";
 import { attachReminders } from "./reminders.js";
+import { reportFailure, requireChannel } from "./log.js";
 
 // Discord side of the tournament system: the public sign-up message, captain DMs and
 // published standings. Reacts to service events (services/tournament/events.js), so
@@ -197,8 +198,7 @@ export async function deleteTournamentMessages(client, t) {
 // announcements channel (if one is set), pinging its announcement role (if set).
 export async function announceRegistration(client, t, action) {
     if (!t.announce_channel_id) return false;
-    const channel = await client.channels.fetch(t.announce_channel_id).catch(() => null);
-    if (!channel?.isTextBased?.()) return false;
+    const channel = await requireChannel(client, t.announce_channel_id, "announcements");
     const counts = await teamCounts(t.id);
     const signup = t.signup_channel_id && t.signup_message_id
         ? `https://discord.com/channels/${t.guild_id}/${t.signup_channel_id}/${t.signup_message_id}` : null;
@@ -308,30 +308,30 @@ export async function republishAll(client, t, oldChannelId) {
 
 export function attachTournamentDiscord(client) {
     const pending = new Map();
-    const debounce = (key, fn) => {
+    const debounce = (key, tournament, what, fn) => {
         clearTimeout(pending.get(key));
         pending.set(key, setTimeout(() => {
             pending.delete(key);
-            fn().catch(error => console.error(`[tournament] ${key} failed:`, error));
+            fn().catch(error => reportFailure(client, tournament, what, error));
         }, 1500));
     };
 
     // Captain role changes run one at a time per tournament so quick accepts can't race.
     const roleQueues = new Map();
-    const queueRoles = (tournamentId, fn) => {
-        const next = (roleQueues.get(tournamentId) ?? Promise.resolve())
+    const queueRoles = (tournament, what, fn) => {
+        const next = (roleQueues.get(tournament.id) ?? Promise.resolve())
             .then(fn)
-            .catch(error => console.error(`[tournament] Captain role sync failed for tournament ${tournamentId}:`, error));
-        roleQueues.set(tournamentId, next);
+            .catch(error => reportFailure(client, tournament, what, error));
+        roleQueues.set(tournament.id, next);
     };
 
     tournamentEvents.on("changed", ({ tournament }) => {
-        debounce(`signup:${tournament.id}`, () => refreshSignupMessage(client, tournament.id, tournament.guild_id));
+        debounce(`signup:${tournament.id}`, tournament, "update the sign-up message", () => refreshSignupMessage(client, tournament.id, tournament.guild_id));
         if (["completed", "cancelled"].includes(tournament.status)) {
-            queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
-            queueRoles(tournament.id, () => deleteAllSpaces(client, tournament.id, tournament.guild_id));
+            queueRoles(tournament, "update the captain roles", () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
+            queueRoles(tournament, "remove the group channels", () => deleteAllSpaces(client, tournament.id, tournament.guild_id));
             // VIP tickets: saved to the panel, then the channels and the tickets category go.
-            queueRoles(tournament.id, async () => {
+            queueRoles(tournament, "close the VIP tickets", async () => {
                 const fresh = await getTournament(tournament.id, tournament.guild_id);
                 if (fresh) await cleanupVipTickets(client, fresh);
             });
@@ -341,20 +341,20 @@ export function attachTournamentDiscord(client) {
     tournamentEvents.on("registration", ({ tournament, action }) => {
         // Opening makes the draft's staff-only channels public first, so the announcement is seen.
         (async () => {
-            if (action === "open") await applyTournamentVisibility(client, tournament).catch(error => console.error("[tournament] Couldn't open the channels:", error.message));
+            if (action === "open") await applyTournamentVisibility(client, tournament).catch(error => reportFailure(client, tournament, "make the channels public", error));
             await announceRegistration(client, tournament, action);
-        })().catch(error => console.error("[tournament] Registration announcement failed:", error.message));
+        })().catch(error => reportFailure(client, tournament, "announce the registration change", error));
     });
 
     // The VIP embed shows places left and the stage on sale: keep it current.
-    const refreshVip = ({ tournament }) => debounce(`vip:${tournament.id}`, async () => {
+    const refreshVip = ({ tournament }) => debounce(`vip:${tournament.id}`, tournament, "update the VIP message", async () => {
         const fresh = await getTournament(tournament.id, tournament.guild_id);
         if (fresh) await refreshVipMessage(client, fresh);
     });
     for (const event of ["vip", "changed", "stageReady"]) tournamentEvents.on(event, refreshVip);
 
     // The information message shows the prize pool and VIP prices.
-    const refreshInfo = ({ tournament }) => debounce(`info:${tournament.id}`, async () => {
+    const refreshInfo = ({ tournament }) => debounce(`info:${tournament.id}`, tournament, "update the information message", async () => {
         const fresh = await getTournament(tournament.id, tournament.guild_id);
         if (fresh) await refreshTournamentMessage(client, fresh, "info");
     });
@@ -363,7 +363,7 @@ export function attachTournamentDiscord(client) {
     attachReminders();
 
     tournamentEvents.on("schedule", ({ tournament }) => {
-        debounce(`schedule:${tournament.id}`, async () => {
+        debounce(`schedule:${tournament.id}`, tournament, "update the schedule message", async () => {
             const fresh = await getTournament(tournament.id, tournament.guild_id);
             if (!fresh) return;
             await refreshTournamentMessage(client, fresh, "schedule");
@@ -372,75 +372,75 @@ export function attachTournamentDiscord(client) {
     });
 
     tournamentEvents.on("visibility", ({ tournament }) => {
-        applyTournamentVisibility(client, tournament).catch(error => console.error("[tournament] Couldn't change channel visibility:", error.message));
-        queueRoles(tournament.id, () => syncSpaceViewers(client, tournament.id, tournament.guild_id));
+        applyTournamentVisibility(client, tournament).catch(error => reportFailure(client, tournament, "change who can see the channels", error));
+        queueRoles(tournament, "update who can see the group channels", () => syncSpaceViewers(client, tournament.id, tournament.guild_id));
     });
 
     tournamentEvents.on("captainRole", ({ tournament }) => {
-        queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
-        syncCaptainChat(client, tournament).catch(error => console.error("[tournament] Captain chat update failed:", error.message));
+        queueRoles(tournament, "update the captain roles", () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
+        syncCaptainChat(client, tournament).catch(error => reportFailure(client, tournament, "update who can see captain-chat", error));
     });
 
     tournamentEvents.on("results", ({ tournament, stageId }) => {
-        debounce(`results:${stageId}`, async () => {
+        debounce(`results:${stageId}`, tournament, "update the posted standings", async () => {
             const t = await getTournament(tournament.id, tournament.guild_id);
             if (t) await syncStandings(client, t, stageId);
         });
     });
 
     tournamentEvents.on("team", ({ tournament, team, status, reason }) => {
-        queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
+        queueRoles(tournament, "update a captain's role", () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
         const text = STATUS_DMS[status]?.(team, tournament);
         if (!text) return;
-        dmCaptain(client, tournament, team, reason ? `${text}\n> ${reason}` : text).catch(() => {});
+        dmCaptain(client, tournament, team, reason ? `${text}\n> ${reason}` : text).catch(error => reportFailure(client, tournament, "message a captain", error));
     });
 
     // Group spaces: built when a stage's groups are drawn, removed when it ends.
     tournamentEvents.on("spacesObsolete", ({ tournament, spaces, resultMessageIds = [] }) => {
-        queueRoles(tournament.id, () => deleteSpaces(client, tournament.guild_id, spaces));
+        queueRoles(tournament, "remove the old group channels", () => deleteSpaces(client, tournament.guild_id, spaces));
         // A reverted stage's published standings go too.
         if (resultMessageIds.length) {
             (async () => {
                 const t = await getTournament(tournament.id, tournament.guild_id);
                 for (const id of resultMessageIds) await deleteMessage(client, t?.results_channel_id, id);
-            })().catch(error => console.error("[tournament] Couldn't remove old standings:", error.message));
+            })().catch(error => reportFailure(client, tournament, "remove the old standings", error));
         }
     });
     // A stage runs again after a revert: its group roles and channels come back (no new
     // "groups are out" announcement), and captain roles return if the tournament had ended.
     tournamentEvents.on("stageRestored", ({ tournament, stageId }) => {
-        queueRoles(tournament.id, () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
-        queueRoles(tournament.id, () => buildStageSpaces(client, tournament.id, tournament.guild_id, stageId));
-        debounce(`results:${stageId}`, async () => {
+        queueRoles(tournament, "update the captain roles", () => syncAllCaptainRoles(client, tournament.id, tournament.guild_id));
+        queueRoles(tournament, "create the group channels", () => buildStageSpaces(client, tournament.id, tournament.guild_id, stageId));
+        debounce(`results:${stageId}`, tournament, "update the posted standings", async () => {
             const t = await getTournament(tournament.id, tournament.guild_id);
             if (t) await syncStandings(client, t, stageId);
         });
     });
     tournamentEvents.on("stageFinished", ({ tournament, stageId }) => {
-        queueRoles(tournament.id, () => deleteStageSpaces(client, tournament.id, tournament.guild_id, stageId));
+        queueRoles(tournament, "remove the stage's group channels", () => deleteStageSpaces(client, tournament.id, tournament.guild_id, stageId));
     });
     tournamentEvents.on("stageReady", ({ tournament, stageId }) => {
-        queueRoles(tournament.id, async () => {
+        queueRoles(tournament, "create the group channels", async () => {
             await buildStageSpaces(client, tournament.id, tournament.guild_id, stageId);
             // Captains hear where their group is once its channels exist.
-            await announceGroups(client, tournament.id, tournament.guild_id, stageId).catch(error => console.error("[tournament] Groups announcement failed:", error.message));
+            await announceGroups(client, tournament.id, tournament.guild_id, stageId).catch(error => reportFailure(client, tournament, "announce the groups", error));
         });
     });
 
     tournamentEvents.on("roster", ({ tournament, team }) => {
-        queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
-        queueRoles(tournament.id, () => syncActiveStageRoles(client, tournament.id, tournament.guild_id));
+        queueRoles(tournament, "update a captain's role", () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
+        queueRoles(tournament, "update the group roles", () => syncActiveStageRoles(client, tournament.id, tournament.guild_id));
     });
 
     tournamentEvents.on("request", ({ tournament, team, approved }) => {
         // An approved edit can change the captain: move the role with it.
         if (approved) {
-            queueRoles(tournament.id, () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
-            queueRoles(tournament.id, () => syncActiveStageRoles(client, tournament.id, tournament.guild_id));
+            queueRoles(tournament, "update a captain's role", () => syncTeamCaptainRole(client, tournament.id, tournament.guild_id, team.id));
+            queueRoles(tournament, "update the group roles", () => syncActiveStageRoles(client, tournament.id, tournament.guild_id));
         }
         dmCaptain(client, tournament, team, approved
             ? `✅ Your roster change for **${team.name}** in **${tournament.name}** was approved.`
             : `❌ Your roster change for **${team.name}** in **${tournament.name}** was denied. Your previous roster still stands.`,
-        ).catch(() => {});
+        ).catch(error => reportFailure(client, tournament, "message a captain", error));
     });
 }
