@@ -1,7 +1,7 @@
 import { addScheduledJob } from "./scheduler.js";
 import { reportFailure, sendTournamentLog } from "./log.js";
-import { syncSupportAccess } from "./supportTickets.js";
-import { ensureStaffChat, staffMembers } from "./tournamentChannels.js";
+import { postSupportMessages, syncSupportAccess } from "./supportTickets.js";
+import { ensureStaffChat, ensureSupportChannel, staffMembers } from "./tournamentChannels.js";
 import { accessVersion } from "../services/panelAccess.js";
 import { getManagerRoleId } from "../services/botManager.js";
 import { q } from "../services/tournament/db.js";
@@ -48,13 +48,14 @@ export async function sendStaffReminder(client, due) {
 let syncedAccess = null;
 
 // After the Staff page changes (and once at start-up): running tournaments get their
-// staff-chat if they don't have one, and the right people can see it.
+// staff-chat and support channel if they don't have them, and the right people can see it.
 export async function syncStaffChats(client) {
     if (syncedAccess === accessVersion()) return;
     syncedAccess = accessVersion();
     const running = await q(null, "SELECT * FROM tournaments WHERE status NOT IN ('completed', 'cancelled') AND discord_category_id IS NOT NULL");
     for (const t of running) {
         await ensureStaffChat(client, t).catch(error => reportFailure(client, t, "update the staff chat", error));
+        await ensureSupportChannel(client, t).catch(error => reportFailure(client, t, "create the support channel", error));
     }
     await syncSupportAccess(client);
 }
@@ -64,6 +65,7 @@ export function attachStaffReminders() {
     if (attached) return;
     attached = true;
     addScheduledJob(syncStaffChats);
+    addScheduledJob(postSupportMessages);
     addScheduledJob(async (client, now) => {
         for (const due of await dueStaffReminders(now)) {
             await markStaffReminded(due); // sent once, even if posting fails

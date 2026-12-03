@@ -1,14 +1,14 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits as P, TextInputBuilder, TextInputStyle } from "discord.js";
-import { getTournament } from "../services/tournament/tournaments.js";
-import { TournamentError } from "../services/tournament/db.js";
+import { getTournament, setChannels } from "../services/tournament/tournaments.js";
+import { q, TournamentError } from "../services/tournament/db.js";
 import { closeTicket, getTicket, openSupportTicket, setTicketChannel, supportTicketsWithChannels, ticketsWithChannels } from "../services/tournament/vip.js";
 import { getManagerRoleId, isBotManager } from "../services/botManager.js";
 import { reportFailure, sendTournamentLog } from "./log.js";
 import { staffMembers } from "./tournamentChannels.js";
 import { finishTicket, removeTicketChannel } from "./vipTickets.js";
 
-// Private conversations between a captain and the staff. "Contact staff" (on the sign-up
-// and check-in messages) asks what's wrong, then opens a channel in the tournament's
+// Private conversations between a captain and the staff. "Contact staff" (in the
+// support channel, and on the sign-up and check-in messages) asks what's wrong, then opens a channel in the tournament's
 // category that only that captain and the staff see. They stay open after the tournament
 // ends (disputes, prizes) until someone closes them or the category is deleted; what was
 // said is kept on the panel.
@@ -25,6 +25,24 @@ export function isSupportInteraction(customId) {
 
 export function supportButton(t) {
     return new ButtonBuilder().setCustomId(`${PREFIX}:open:${t.id}`).setLabel("Contact staff").setEmoji("💬").setStyle(ButtonStyle.Secondary);
+}
+
+// Support channels without their message (new, or reinstated) get it.
+export async function postSupportMessages(client) {
+    for (const t of await q(null, "SELECT * FROM tournaments WHERE support_channel_id IS NOT NULL AND support_message_id IS NULL")) {
+        const channel = client.guilds.cache.get(t.guild_id)?.channels.cache.get(t.support_channel_id);
+        if (!channel) continue;
+        try {
+            const message = await channel.send({
+                embeds: [new EmbedBuilder().setColor(COLOUR).setTitle("💬 Need help?")
+                    .setDescription("Captains: press **Contact staff** and tell us what's wrong. You'll get a private channel with the staff.")],
+                components: [new ActionRowBuilder().addComponents(supportButton(t))],
+            });
+            await setChannels(t.id, { support_message_id: message.id });
+        } catch (error) {
+            await reportFailure(client, t, "post the support message", error);
+        }
+    }
 }
 
 function questionForm(t) {

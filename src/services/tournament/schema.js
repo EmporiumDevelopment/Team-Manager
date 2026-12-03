@@ -557,6 +557,8 @@ const COLUMNS = [
     ["tournament_teams", "draw_bumped", "TINYINT NOT NULL DEFAULT 0"],
     // Staff reminders: the start time each was last sent for, so a moved match day gets new ones.
     ["tournaments", "staff_chat_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "support_channel_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "support_message_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournament_schedule_days", "gaps_warned_for", "BIGINT DEFAULT NULL"],
     ["tournament_schedule_days", "staff_reminded_for", "BIGINT DEFAULT NULL"],
 ];

@@ -10,7 +10,7 @@ import { addNotice, getDmThread, setDmThread } from "../services/tournament/noti
 // It starts private (bot manager role only); made public (from Settings, or by opening
 // registration) the public channels become readable by everyone, or in test mode only
 // by the chosen test role / members:
-//   announcements, information, schedule, results, rules, registration and vip, which
+//   announcements, information, schedule, results, rules, registration, support and vip, which
 //   everyone reads and only the bot and staff write in; captain-chat for the captain
 //   role; staff-chat for everyone on the panel's Staff page (schedule reminders go there); tournament-logs for staff, unless the server already has a logs channel; and
 //   a private "VIP tickets" category the VIP ticket channels open in.
@@ -25,6 +25,7 @@ export const LAYOUT = [
     { key: "results_channel_id", name: "results", access: "read", topic: "Standings after each game." },
     { key: "rules_channel_id", name: "rules", access: "read", topic: "Tournament rules." },
     { key: "signup_channel_id", name: "registration", access: "read", topic: "Register your team here." },
+    { key: "support_channel_id", name: "support", access: "read", topic: "Captains: open a private chat with the staff." },
     { key: "captain_chat_channel_id", name: "captain-chat", access: "captains", topic: "Chat for team captains." },
     { key: "staff_chat_channel_id", name: "staff-chat", access: "team", topic: "Chat for tournament staff, and reminders for the schedule." },
     { key: "log", name: "tournament-logs", access: "staff", topic: "What staff and the bot did." },
@@ -102,6 +103,7 @@ export async function createTournamentChannels(client, t, { vip = true } = {}) {
         if (channel.key === "log") await setTournamentLogChannel(t.guild_id, made.id);
         else saved[channel.key] = made.id;
     }
+    if (saved.support_channel_id) saved.support_message_id = null; // posted by supportTickets.js
     if (Object.keys(saved).length) await setChannels(t.id, saved);
     if (vip && await ensureVipCategory(client, t)) created++;
     return { created, problem: null, categoryId: category.id };
@@ -134,6 +136,20 @@ export async function ensureStaffChat(client, t) {
     const channel = await guild.channels.create({ name, topic, type: ChannelType.GuildText, parent: t.discord_category_id, permissionOverwrites, reason });
     await setChannels(t.id, { staff_chat_channel_id: channel.id });
     return channel;
+}
+
+// Tournaments from before the support channel get one (once: a deleted one stays deleted).
+export async function ensureSupportChannel(client, t) {
+    const guild = client.guilds.cache.get(t.guild_id);
+    if (!guild || t.support_channel_id || !exists(guild, t.discord_category_id)) return;
+    const problem = spaceProblem(guild);
+    if (problem) throw new TournamentError(problem);
+    const { name, topic, access } = LAYOUT.find(c => c.key === "support_channel_id");
+    const channel = await guild.channels.create({
+        name, topic, type: ChannelType.GuildText, parent: t.discord_category_id, reason: `Tournament "${t.name}" support`,
+        permissionOverwrites: overwrites(guild, access, { managerRoleId: await getManagerRoleId(guild.id), ...visibility(t) }),
+    });
+    await setChannels(t.id, { support_channel_id: channel.id, support_message_id: null });
 }
 
 // VIP tickets get their own private category (staff and the buyer see each ticket).

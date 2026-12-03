@@ -154,7 +154,7 @@ export async function deleteTournamentChannels(client, t, { note = true } = {}) 
     const cleared = Object.fromEntries(LAYOUT.filter(c => c.key !== "log").map(c => [c.key, null]));
     await setChannels(t.id, {
         ...cleared, discord_category_id: null, signup_message_id: null, rules_message_id: null, info_message_id: null,
-        schedule_message_id: null, vip_message_id: null, winners_message_id: null,
+        schedule_message_id: null, vip_message_id: null, winners_message_id: null, support_message_id: null,
     });
     await q(null, "UPDATE tournament_groups SET results_message_id = NULL WHERE tournament_id = ?", [t.id]);
     if (note) await sendTournamentLog(client, t.guild_id, `🗑️ **${t.name}**'s Discord channels were deleted. The tournament is still on the panel and can be reinstated.`);
