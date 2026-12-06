@@ -83,6 +83,28 @@ export async function removeStaff(guildId, userId) {
     bump();
 }
 
+// The Discord role staff get (see tournament/staffRole.js): the one the master picked (or
+// null), and the one the bot made.
+export async function getStaffRoleIds(guildId) {
+    const [row] = await q(null, "SELECT staff_role_id, bot_staff_role_id FROM bot_manager_settings WHERE guild_id = ?", [guildId]);
+    return { picked: row?.staff_role_id ?? null, own: row?.bot_staff_role_id ?? null };
+}
+
+export async function setStaffRoleId(guildId, roleId) {
+    await q(null, `
+        INSERT INTO bot_manager_settings (guild_id, staff_role_id) VALUES (?, ?)
+        ON DUPLICATE KEY UPDATE staff_role_id = VALUES(staff_role_id)
+    `, [guildId, roleId]);
+    bump(); // moves the role over, see staffReminders.js
+}
+
+export async function setBotStaffRoleId(guildId, roleId) {
+    await q(null, `
+        INSERT INTO bot_manager_settings (guild_id, bot_staff_role_id) VALUES (?, ?)
+        ON DUPLICATE KEY UPDATE bot_staff_role_id = VALUES(bot_staff_role_id)
+    `, [guildId, roleId]);
+}
+
 const full = level => ({ level, permissions: ALL_PERMISSIONS, full: true });
 
 // Panel access for userId in each server they can use: [{ id, name, icon, access }],

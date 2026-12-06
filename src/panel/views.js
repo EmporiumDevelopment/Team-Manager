@@ -430,7 +430,7 @@ ${sections([
 
 // ---------- server: staff & permissions ----------
 
-export function staffPage({ user, guild, flash, staff, masterId, names, roleMembers, permissions }) {
+export function staffPage({ user, guild, flash, staff, masterId, names, roleMembers, permissions, roles, roleIds, staffRole }) {
     const url = `${base(guild)}/staff`;
     const name = id => h(names.get(id) ?? "member who left");
     // Ticking Admin hides the separate permissions (panel.css).
@@ -448,6 +448,16 @@ export function staffPage({ user, guild, flash, staff, masterId, names, roleMemb
     ${masterId ? `<div class="setting-state"><span class="dot on"></span><div><b>${name(masterId)}</b><p class="muted small">Has every permission and manages this list.</p></div></div>`
         : `<p class="flash err">No master yet. Until the server owner sets one with <code>/botmanager master</code>, everyone with the bot manager role has full access and this list isn't used.</p>`}
   </section>`;
+    const roleProblem = roles.find(r => r.id === staffRole?.id)?.problem;
+    const options = roles.filter(r => r.id !== roleIds.own).map(r =>
+        `<option value="${h(r.id)}"${r.id === roleIds.picked ? " selected" : ""}${r.problem && r.id !== roleIds.picked ? " disabled" : ""}>@${h(r.name)}${r.problem ? " (bot can't assign)" : ""}</option>`).join("");
+    const roleCard = settingCard({
+        title: "Staff role", action: `${url}/role`,
+        desc: "Everyone on the staff list and the master get this role. It's tagged when a support ticket opens.",
+        body: `${roleProblem ? `<p class="flash err">${h(roleProblem)}</p>` : ""}<label class="short-field">Role<select name="role_id"><option value="">${roleIds.own && roles.some(r => r.id === roleIds.own) ? `@${h(roles.find(r => r.id === roleIds.own).name)} (made by the bot)` : "Let the bot create one"}</option>${options}</select></label>`,
+        note: "Only people the bot gave the role to lose it when they leave the staff list.",
+        buttons: `<button class="primary">Save role</button>`,
+    });
     const body = `<h1>Staff</h1>
 ${sections([
         { id: "master", title: "Master", icon: "crown", html: master,
@@ -459,6 +469,7 @@ ${sections([
                 body: `<label class="short-field">Member<input name="member" placeholder="Username or user ID" required></label>${boxes([])}`,
                 buttons: `<button class="primary">Add</button>`,
             }) },
+        { id: "role", title: "Discord role", icon: "chat-circle-text", html: roleCard },
         { id: "waiting", title: "Bot manager role, no access", icon: "prohibit",
             desc: "These members have the bot manager role but aren't on the staff list, so they can't use the panel. Add them with the permissions they need.",
             html: masterId && waiting.length ? `<section class="card"><ul class="plain">${waiting.map(m => `<li>@${h(m.displayName)} <span class="muted small">${h(m.user.username)}</span></li>`).join("")}</ul></section>` : "" },

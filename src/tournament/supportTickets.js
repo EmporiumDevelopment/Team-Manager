@@ -4,12 +4,13 @@ import { q, TournamentError } from "../services/tournament/db.js";
 import { closeTicket, getTicket, openSupportTicket, setTicketChannel, supportTicketsWithChannels, ticketsWithChannels } from "../services/tournament/vip.js";
 import { getManagerRoleId, isBotManager } from "../services/botManager.js";
 import { reportFailure, sendTournamentLog } from "./log.js";
-import { staffMembers } from "./tournamentChannels.js";
+import { findStaffRole } from "./staffRole.js";
+import { ensureSupportCategory, staffMembers } from "./tournamentChannels.js";
 import { finishTicket, removeTicketChannel } from "./vipTickets.js";
 
 // Private conversations between a player (or captain) and the staff. "Contact staff" (in the
 // support channel, and on the sign-up and check-in messages) asks what's wrong, then opens a channel in the tournament's
-// category that only that person and the staff see. They stay open after the tournament
+// support tickets category that only that person and the staff see. They stay open after the tournament
 // ends (disputes, prizes) until someone closes them or the category is deleted; what was
 // said is kept on the panel.
 //
@@ -68,7 +69,7 @@ function access(guild, userId, staff, managerRoleId) {
     const talk = [P.ViewChannel, P.SendMessages, P.AttachFiles, P.EmbedLinks, P.ReadMessageHistory];
     const list = [
         { id: guild.id, deny: [P.ViewChannel] },
-        { id: guild.members.me.id, type: 1, allow: [...talk, P.ManageChannels] },
+        { id: guild.members.me.id, type: 1, allow: [...talk, P.ManageChannels, P.MentionEveryone] },
         ...[...new Set([userId, ...staff])].map(id => ({ id, type: 1, allow: talk })),
     ];
     if (managerRoleId && guild.roles.cache.has(managerRoleId)) list.push({ id: managerRoleId, type: 0, allow: talk });
@@ -79,25 +80,25 @@ export async function startSupportTicket(client, t, member, problem) {
     const { ticket, team } = await openSupportTicket(t, member.id);
     const { guild } = member;
     const name = team?.name ?? member.displayName ?? member.user?.username ?? "player";
-    // Discord allows 50 channels in a category; past that, tickets open outside it.
-    const full = [...guild.channels.cache.values()].filter(c => c.parentId && c.parentId === t.discord_category_id).length >= 50;
     let channel;
     try {
         const [staff, managerRoleId] = await Promise.all([staffMembers(guild, t), getManagerRoleId(guild.id)]);
+        const categoryId = await ensureSupportCategory(client, t);
+        // Discord allows 50 channels in a category; past that, tickets open outside it.
+        const full = [...guild.channels.cache.values()].filter(c => c.parentId === categoryId).length >= 50;
         channel = await guild.channels.create({
             name: `help-${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "") || ticket.id}`.slice(0, 90),
             type: ChannelType.GuildText,
-            parent: !full && guild.channels.cache.has(t.discord_category_id) ? t.discord_category_id : undefined,
+            parent: full ? undefined : categoryId,
             topic: `${name} and the staff of ${t.name}.`,
             permissionOverwrites: access(guild, member.id, staff, managerRoleId),
             reason: `Support ticket for ${name}`,
         });
         await setTicketChannel(ticket.id, channel.id);
-        const pinged = staff.filter(id => id !== member.id).slice(0, 50);
-        const roleId = pinged.length ? null : managerRoleId; // no staff list: the bot managers run it
+        const roleId = (staff.length ? (await findStaffRole(guild))?.id : null) ?? managerRoleId; // no staff list: the bot managers run it
         await channel.send({
-            content: [`<@${member.id}>`, ...pinged.map(id => `<@${id}>`), roleId ? `<@&${roleId}>` : ""].filter(Boolean).join(" "),
-            allowedMentions: { users: [member.id, ...pinged], roles: roleId ? [roleId] : [] },
+            content: `<@${member.id}>${roleId ? ` <@&${roleId}>` : ""}`,
+            allowedMentions: { users: [member.id], roles: roleId ? [roleId] : [] },
             embeds: [new EmbedBuilder().setColor(COLOUR).setTitle(`💬 ${name}${team ? ` [${team.tag}]` : ""}`.slice(0, 256))
                 .setDescription(`${problem}\n\n*Only you and the staff can see this channel.*`)],
             components: [new ActionRowBuilder().addComponents(
@@ -137,6 +138,11 @@ export async function cleanupSupportTickets(client, t, { save = true } = {}) {
         await closeTicket(t, ticket.id);
         await removeTicketChannel(client, ticket, `Tournament "${t.name}" channels removed`, { save })
             .catch(error => reportFailure(client, t, "save a support ticket, so its channel was kept", error));
+    }
+    const guild = client.guilds.cache.get(t.guild_id);
+    const category = guild?.channels.cache.get(t.support_category_id);
+    if (category && ![...guild.channels.cache.values()].some(c => c.parentId === category.id)) {
+        await category.delete(`Tournament "${t.name}" channels removed`).catch(error => reportFailure(client, t, "delete the support tickets category", error));
     }
 }
 

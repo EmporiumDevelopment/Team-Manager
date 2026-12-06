@@ -169,6 +169,28 @@ export async function ensureVipCategory(client, t) {
     return category.id;
 }
 
+// Support tickets open in their own private category, made with the first ticket.
+// Tickets opened at the same moment share one. Returns its id.
+const makingSupportCategory = new Map();
+export function ensureSupportCategory(client, t) {
+    if (!makingSupportCategory.has(t.id)) {
+        makingSupportCategory.set(t.id, supportCategory(client, t).finally(() => makingSupportCategory.delete(t.id)));
+    }
+    return makingSupportCategory.get(t.id);
+}
+
+async function supportCategory(client, { id, guild_id: guildId }) {
+    const t = await getTournament(id, guildId);
+    const guild = client.guilds.cache.get(guildId);
+    if (exists(guild, t.support_category_id)) return t.support_category_id;
+    const category = await guild.channels.create({
+        name: `${t.name.slice(0, 80)} · Support tickets`, type: ChannelType.GuildCategory,
+        permissionOverwrites: overwrites(guild, "staff", { managerRoleId: await getManagerRoleId(guildId) }), reason: `Tournament "${t.name}" support tickets`,
+    });
+    await setChannels(id, { support_category_id: category.id });
+    return category.id;
+}
+
 // Applies the tournament's visibility (private / public / test viewers) to its own
 // category and the public channels in it; channels picked from elsewhere, captain-chat,
 // tournament-logs and VIP tickets keep their permissions. Returns how many changed.

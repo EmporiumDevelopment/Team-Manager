@@ -1,6 +1,7 @@
 import { addScheduledJob } from "./scheduler.js";
 import { reportFailure, sendTournamentLog } from "./log.js";
 import { postSupportMessages, syncSupportAccess } from "./supportTickets.js";
+import { syncStaffRoles } from "./staffRole.js";
 import { ensureStaffChat, ensureSupportChannel, staffMembers } from "./tournamentChannels.js";
 import { accessVersion } from "../services/panelAccess.js";
 import { getManagerRoleId } from "../services/botManager.js";
@@ -47,11 +48,12 @@ export async function sendStaffReminder(client, due) {
 
 let syncedAccess = null;
 
-// After the Staff page changes (and once at start-up): running tournaments get their
+// After the Staff page changes (and once at start-up): staff get their role, running tournaments get their
 // staff-chat and support channel if they don't have them, and the right people can see it.
 export async function syncStaffChats(client) {
     if (syncedAccess === accessVersion()) return;
     syncedAccess = accessVersion();
+    await syncStaffRoles(client);
     const running = await q(null, "SELECT * FROM tournaments WHERE status NOT IN ('completed', 'cancelled') AND discord_category_id IS NOT NULL");
     for (const t of running) {
         await ensureStaffChat(client, t).catch(error => reportFailure(client, t, "update the staff chat", error));

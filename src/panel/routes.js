@@ -46,7 +46,8 @@ import { cleanupSupportTickets } from "../tournament/supportTickets.js";
 import { getTicket, getTicketFile, getTicketTranscript, getVipStages, listTickets, setVipOptions, setVipStages } from "../services/tournament/vip.js";
 import { finishTicket, postVipMessage } from "../tournament/vipTickets.js";
 import { createTournamentChannels, describeChannels, ensureVipCategory } from "../tournament/tournamentChannels.js";
-import { ALL_PERMISSIONS, can, getMasterId, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff } from "../services/panelAccess.js";
+import { findStaffRole } from "../tournament/staffRole.js";
+import { ALL_PERMISSIONS, can, getMasterId, getStaffRoleIds, isDeveloper, listStaff, PERMISSIONS, removeStaff, saveStaff, setStaffRoleId } from "../services/panelAccess.js";
 import { getManagerRoleId } from "../services/botManager.js";
 import { allowed, hideForbidden, isMasterLevel } from "./permissionRules.js";
 import { addBotTeams, botsCheckIn, botsMissCheckIn, fillRandomResults, removeBotTeams, setBotCheckInPercent } from "../services/tournament/testMode.js";
@@ -195,7 +196,8 @@ export function guildRouter(client) {
         const [staff, masterId, roleId] = await Promise.all([listStaff(req.guild.id), getMasterId(req.guild.id), getManagerRoleId(req.guild.id)]);
         const roleMembers = roleId ? [...(req.guild.roles.cache.get(roleId)?.members?.values() ?? [])].filter(m => !m.user.bot) : [];
         const names = await memberNames(req.guild, [masterId, ...staff.map(s => s.user_id)]);
-        res.send(views.staffPage({ ...req.ctx, staff, masterId, names, roleMembers, permissions: PERMISSIONS }));
+        res.send(views.staffPage({ ...req.ctx, staff, masterId, names, roleMembers, permissions: PERMISSIONS,
+            roles: assignableRoles(req.guild), roleIds: await getStaffRoleIds(req.guild.id), staffRole: await findStaffRole(req.guild) }));
     });
 
     async function resolveStaffMember(guild, query) {
@@ -221,6 +223,20 @@ export function guildRouter(client) {
         await saveStaff(req.guild.id, member.id, permsFrom(req.body), req.user.id);
         log(req, `🛡️ <@${member.id}> added to panel staff`);
         return { ok: `@${member.displayName} added to the staff.` };
+    }));
+    router.post("/staff/role", staffBack, action(async req => {
+        const roleId = String(req.body.role_id ?? "");
+        if (roleId) {
+            const role = req.guild.roles.cache.get(roleId);
+            const problem = roleProblem(req.guild, role);
+            if (problem) throw new TournamentError(problem);
+            // Nobody hands out Discord permissions they don't have themselves.
+            const member = await req.guild.members.fetch(req.user.id).catch(() => null);
+            if (!member?.permissions.has(role.permissions)) throw new TournamentError(`@${role.name} has Discord permissions you don't have yourself. Ask a server admin to pick it.`);
+        }
+        await setStaffRoleId(req.guild.id, roleId || null);
+        log(req, roleId ? `🛡️ Staff role set to <@&${roleId}>` : "🛡️ Staff role set to the bot's own");
+        return { ok: "Staff role saved. Staff get it within a minute." };
     }));
     router.post("/staff/:userId", staffBack, action(async req => {
         const staff = await listStaff(req.guild.id);

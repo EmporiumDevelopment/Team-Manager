@@ -20,6 +20,14 @@ const TABLES = [
         INDEX idx_panel_staff_user (user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
+    // Who the bot gave the staff role to (see tournament/staffRole.js).
+    `CREATE TABLE IF NOT EXISTS panel_staff_role_grants (
+        guild_id VARCHAR(30) NOT NULL,
+        user_id VARCHAR(30) NOT NULL,
+        role_id VARCHAR(30) NOT NULL,
+        PRIMARY KEY (guild_id, user_id, role_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
     // Web panel logins. Only a SHA-256 of the session token is stored.
     `CREATE TABLE IF NOT EXISTS panel_sessions (
         token_hash CHAR(64) PRIMARY KEY,
@@ -497,6 +505,9 @@ const COLUMNS = [
     ["tournament_vip_tickets", "archived_at", "BIGINT DEFAULT NULL"],
     // The server's panel master (see panelAccess.js).
     ["bot_manager_settings", "master_id", "VARCHAR(30) DEFAULT NULL"],
+    // The role the panel's staff get on Discord: picked by the master, or the bot's own (see tournament/staffRole.js).
+    ["bot_manager_settings", "staff_role_id", "VARCHAR(30) DEFAULT NULL"],
+    ["bot_manager_settings", "bot_staff_role_id", "VARCHAR(30) DEFAULT NULL"],
     // VIP: a paid place in a later stage (stage_order), and the sales embed / tickets setup.
     ["tournament_teams", "vip_stage", "INT DEFAULT NULL"],
     // VIP given by an admin (the organisers' own, e.g. a collab team): not one of the slots on sale.
@@ -559,6 +570,7 @@ const COLUMNS = [
     ["tournaments", "staff_chat_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "support_channel_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournaments", "support_message_id", "VARCHAR(30) DEFAULT NULL"],
+    ["tournaments", "support_category_id", "VARCHAR(30) DEFAULT NULL"],
     ["tournament_schedule_days", "gaps_warned_for", "BIGINT DEFAULT NULL"],
     ["tournament_schedule_days", "staff_reminded_for", "BIGINT DEFAULT NULL"],
 ];

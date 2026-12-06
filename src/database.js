@@ -20,6 +20,9 @@ const db = mysql.createPool({
             bigNumberStrings: true,
 });
 
+// Network blips between the host and MySQL: worth a short retry instead of failing the caller.
+const RETRYABLE_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "PROTOCOL_CONNECTION_LOST", "EPIPE"]);
+
 async function executeQuery(sql, params = []) {
     let attempts = 0;
     while (attempts < 3) { 
@@ -30,7 +33,7 @@ async function executeQuery(sql, params = []) {
             return Array.isArray(result) ? result : [result]; 
         } catch (error) {
             console.error("Database error:", error);
-            if (error.code === "ECONNRESET") {
+            if (RETRYABLE_CODES.has(error.code)) {
                 attempts++;
                 console.log(`Retrying database connection (Attempt ${attempts})...`);
                 await new Promise(res => setTimeout(res, 1000));
